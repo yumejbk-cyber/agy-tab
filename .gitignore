@@ -1,0 +1,11 @@
+# 本地调试与个人配置
+__pycache__/
+*.pyc
+*.log
+*.tmp
+.env*
+dist/
+preferences.json
+status.json
+codex-5.3*.txt
+PROGRESS.md

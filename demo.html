@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>下一句 · 本地交互演示</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101916;color:#f3f2e9;font:16px/1.65 "Microsoft YaHei UI",system-ui,sans-serif;--muted:#afc2b9;--accent:#a4e1ca;--sheet:#1c2a26;--line:#394c45;--tint:#243833}
+@media(prefers-color-scheme:light){body{background:#f4f6f3;color:#192d27;--muted:#4f645e;--accent:#216453;--sheet:white;--line:#cdd9d4;--tint:#e4efea}}
+main{max-width:820px;margin:auto;padding:22px clamp(16px,5vw,56px);min-height:100dvh;display:flex;flex-direction:column;justify-content:center}
+header,footer,.tools,.tip{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{padding:0 0 17px;border-bottom:1px solid var(--line);margin-bottom:30px}
+h1{font-size:20px;letter-spacing:.05em;margin:0}header small{margin-left:auto}
+small,footer,.tools,.tip{font-size:13px;color:var(--muted)}.bubble{margin-left:auto;max-width:85%;padding:12px 18px;border-radius:18px 18px 4px 18px;background:var(--tint);width:fit-content}
+.answer{padding:26px 5px 16px}.answer strong{font-size:14px;color:var(--accent)}p{margin:7px 0}
+.card{background:var(--sheet);border:1px solid var(--line);border-radius:20px;padding:14px;box-shadow:0 12px 38px #0001}
+.card:focus-within{border-color:var(--accent)}.wrap{position:relative;margin-bottom:10px}
+[contenteditable]{outline:0;padding:9px;line-height:26px;white-space:pre-wrap;overflow-wrap:anywhere;caret-color:var(--accent);min-height:48px}
+.pointer-events-none{position:absolute;left:9px;top:9px;pointer-events:none;margin:0;color:var(--muted)}
+.tools{justify-content:space-between;margin:0 8px}button{font:inherit;cursor:pointer;color:inherit;background:none;border:0;padding:3px}button:hover{color:var(--accent)}footer{justify-content:space-between;margin:18px 2px}.tip{min-height:28px;justify-content:flex-end;margin:0 4px 8px}kbd{font:inherit;border-radius:5px;border:1px solid var(--line);padding:1px 5px}button.reset{color:var(--accent)}img{width:32px}
+</style>
+<main data-testid="conversation-view">
+<header><img src="logo.svg" alt=""><h1>下一句</h1><small>离线演示 · 预设文案 · 不调用模型</small></header>
+<div data-testid="user-message"><div data-testid="user-message-content" class="bubble">你先看看这个预览为啥这么卡，别动代码哈~</div></div>
+<div data-testid="agent-response" class="answer"><strong>助手</strong><div data-testid="planner-response-text"><p>我猜每次输入都会重绘整张图。目前还没实测，代码也没改。</p></div></div>
+<div class="tip" id="tip">试着输入「那你」，再按 Tab</div>
+<div data-testid="agent-input-box" class="card">
+<div class="wrap"><div contenteditable="true" data-lexical-editor="true" role="textbox" aria-label="试用前缀续写" spellcheck="false"><br></div><p class="pointer-events-none">描述任务或提出问题</p></div>
+<div class="tools"><span data-testid="model-selector-trigger" aria-label="演示模型 Low">演示模型</span><button id="settings">预测设置</button></div>
+</div>
+<footer><span><kbd>Tab</kbd> 采纳　<kbd>Esc</kbd> 取消　删空恢复</span><button class="reset" id="reset">重新演示 ↻</button></footer>
+</main>
+<script>const module={};</script>
+<script src="runtime.js"></script>
+<script>
+const editor=document.querySelector('[contenteditable]'),tip=document.querySelector('#tip'),placeholder=document.querySelector('.pointer-events-none');
+module.exports('demo');
+const api=window.__agyTab;
+const key=(key,code,altKey=false)=>editor.dispatchEvent(new KeyboardEvent('keydown',{key,code,altKey,bubbles:true,cancelable:true}));
+function render(){
+  const r=api.collect().request;
+  if(r)setTimeout(()=>api.show(r.id,'那你先测一下呀，别光猜~'),900);
+  placeholder.hidden=!!editor.textContent;
+}
+function reset(){
+  editor.focus();key('Escape','Escape');editor.innerHTML='<br>';
+  tip.textContent='试着输入「那你」，再按 Tab';api.tick();key('/','Slash',true);render();
+}
+editor.oninput=()=>{placeholder.hidden=!!editor.textContent;tip.textContent=editor.textContent==='那你先测一下呀，别光猜~'?'已填入草稿，仍可修改':'试着输入「那你」，再按 Tab'};
+editor.onkeydown=ev=>{if(ev.key==='Enter'&&!ev.isComposing){ev.preventDefault();tip.textContent='演示页不会发送消息'}};
+document.querySelector('#reset').onclick=reset;
+document.querySelector('#settings').onclick=()=>{editor.focus();key('.','Period',true)};
+setInterval(render,180);reset();
+</script></html>
