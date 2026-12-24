@@ -127,7 +127,7 @@ module.exports = function install(owner,wakeName,initial) {
     }
     return rows.at(-1)?.role==='assistant' && rows.some(x=>x.role==='user') ? rows : [];
   }
-  let prefs={mode:'auto',policy:'follow',prefix:true,learn:false,...initial?.prefs};
+  let prefs={mode:'auto',promptMode:'tuned',policy:'follow',prefix:true,learn:false,...initial?.prefs};
   let data=initial||{count:0,stats:[],rev:0},outbox=[],waker,wakeDue,closed=false;
   let accepted, sent, hand=false, dirty=false, lastAuto, panel, section='prefs';
   const assisted=new Set(),session=crypto.randomUUID();
@@ -142,8 +142,9 @@ module.exports = function install(owner,wakeName,initial) {
   function sync(next){
     if(next.rev<data.rev)return;
     data=next;
-    const change=prefs.mode!==next.prefs.mode||prefs.policy!==next.prefs.policy;
-    prefs={...next.prefs};
+    const change=prefs.mode!==next.prefs.mode||prefs.policy!==next.prefs.policy||
+      prefs.promptMode!==(next.prefs.promptMode||'tuned');
+    prefs={promptMode:'tuned',...next.prefs};
     if(change){cancel();submitted=0}
     if(!prefs.learn||prefs.mode==='off'){hand=false;if(sent)sent.learn=false}
     if(panel && section==='stats')paint();
@@ -486,13 +487,16 @@ module.exports = function install(owner,wakeName,initial) {
     if(!root||section!=='prefs')return;
     for(const b of root.querySelectorAll('[data-mode]'))b.setAttribute('aria-pressed',b.dataset.mode===prefs.mode);
     for(const b of root.querySelectorAll('[data-switch]'))b.setAttribute('aria-checked',!!prefs[b.dataset.switch]);
-    root.querySelector('select').value=prefs.policy;
+    root.querySelector('#model').value=prefs.policy;
+    root.querySelector('#prompt').value=prefs.promptMode;
+    root.querySelector('#prompt-note').textContent=(data.customPrompt?'本机底稿':'内置中文底稿')+
+      (prefs.promptMode==='base'?' · 沿用原句，不追加调整。':' · 参考你的原话，保留任务限制。');
     root.querySelector('.count').textContent='本机已保存 '+data.count+' / 60 条';
     root.querySelector('footer button').disabled=!data.count;
   }
   function change(key,value){
     prefs[key]=value;
-    if(key==='mode'||key==='policy'){cancel();submitted=0}
+    if(key==='mode'||key==='policy'||key==='promptMode'){cancel();submitted=0}
     if(key==='learn'||value==='off'){hand=false;if(sent)sent.learn=false}
     if(key==='prefix')restore();
     emit({type:'settings',key,value});refresh();
@@ -514,6 +518,8 @@ module.exports = function install(owner,wakeName,initial) {
     if(section==='prefs'){
       main.innerHTML=`<div class="mode" role="group" aria-label="预测方式"><button data-mode="auto">自动</button><button data-mode="manual">仅手动</button><button data-mode="off">暂停</button></div>
         <div class="line"><label for="model">预测模型</label><select id="model"><option value="follow">跟随模型和强度</option><option value="low">跟随模型 · 低强度</option><option value="sonnet">固定 Sonnet 5.5 低</option></select></div>
+        <div class="line"><label for="prompt">预测提示词</label><select id="prompt" aria-describedby="prompt-note"><option value="base">原句版</option><option value="tuned">调整版</option></select></div>
+        <p id="prompt-note"></p>
         <div class="switchrow"><span>输入时续写匹配的后半句</span><button class="switch" role="switch" data-switch="prefix" aria-label="前缀续写"></button></div>
         <p>空输入框按 Alt + / 重新预测，Esc 丢弃建议。</p>
         <div class="note"><div class="switchrow"><span>跨会话语气库</span><button class="switch" role="switch" data-switch="learn" aria-label="跨会话语气库"></button></div>
@@ -521,7 +527,8 @@ module.exports = function install(owner,wakeName,initial) {
         <footer><span class="count"></span><button>清空语气库</button></footer>`;
       for(const b of main.querySelectorAll('[data-mode]'))b.onclick=()=>change('mode',b.dataset.mode);
       for(const b of main.querySelectorAll('[data-switch]'))b.onclick=()=>change(b.dataset.switch,!prefs[b.dataset.switch]);
-      main.querySelector('select').onchange=ev=>change('policy',ev.target.value);
+      main.querySelector('#prompt').onchange=ev=>change('promptMode',ev.target.value);
+      main.querySelector('#model').onchange=ev=>change('policy',ev.target.value);
       clearButton('clearSamples');refresh();
     }else{
       const list=data.stats;

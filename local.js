@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('node:fs'), path=require('node:path');
-const defaults={mode:'auto',policy:'follow',learn:false,prefix:true};
-const allowed={mode:['auto','manual','off'],policy:['follow','low','sonnet'],learn:[true,false],prefix:[true,false]};
+const defaults={mode:'auto',promptMode:'tuned',policy:'follow',learn:false,prefix:true};
+const allowed={promptMode:['base','tuned'],mode:['auto','manual','off'],policy:['follow','low','sonnet'],learn:[true,false],prefix:[true,false]};
 function filter(text){
   // 仅收短口语，尽量排除地址、账号、编号、项目路径、链接和凭据。
   return typeof text==='string' && text.length>=2 && text.length<=48 &&

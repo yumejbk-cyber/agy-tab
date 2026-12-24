@@ -6,6 +6,8 @@
 
 ![输入前缀后只补剩余部分](docs/demo.png)
 
+[下载 Windows 插件 ZIP](https://github.com/yumejbk-cyber/agy-tab/releases/download/v0.6.0/agy-tab-0.6.0.zip) · [版本记录](https://github.com/yumejbk-cyber/agy-tab/releases)
+
 下载后可直接用浏览器打开 [离线演示](demo.html)。页面使用同一份输入框交互代码和预设文案，不联网、不调用模型、不访问真实会话。截图为演示场景，统计页使用虚构数据。
 
 <details>
@@ -14,6 +16,17 @@
 <img src="docs/dark.png" width="345" alt="深色预测设置"> <img src="docs/light.png" width="345" alt="浅色使用统计，数据为演示值">
 
 </details>
+
+## 提示词切换
+
+按 **Alt + .** 或右键空输入框，在「预测提示词」中选一档。切换会清除待显示的旧建议。下一轮生效，也可以在空框按 **Alt + /** 立即重新预测（会使用账号额度）。
+
+| 模式 | 发给模型的预测指令 |
+|---|---|
+| 原句版 | 直接使用基础提示词 |
+| 调整版（默认） | 在同一底稿后加上两条规则，参考用户原话模仿语气，保留任务限制和授权范围 |
+
+两档共用对话裁剪、JSON 格式、无工具运行环境和语气库设置。公开包的底稿为自编中文 `prompt.txt`。如果插件根目录已有自备的 `codex-5.3.txt`，两档都优先使用这份本机底稿，面板会显示来源。原句版指所选底稿的原文，不代表 OpenAI 当前在线提示词。公开包不附带第三方原文。
 
 ## 开始使用
 
@@ -65,6 +78,6 @@ agy plugin enable agy-tab
 
 ## 实现与来源
 
-`runtime.js` 负责工作台内的输入事件、灰字和设置面板。`host.js` 负责发现工作台、排队与后端生命周期。`local.js` 管理本地样本和统计。`predictor.py` 通过 ACP 运行独立精简 Agent。发布版的中文预测指令在 `prompt.txt`，语气与边界规则在 `worker/.agents/agents/tab-predict.md`。
+`runtime.js` 负责工作台内的输入事件、灰字和设置面板。`host.js` 负责发现工作台、排队与后端生命周期。`local.js` 管理本地样本和统计。`predictor.py` 通过 ACP 运行独立精简 Agent。发布版的中文预测指令在 `prompt.txt`，增补规则在 `adjustments.txt`，无工具限制在 `worker/.agents/agents/tab-predict.md`。
 
 交互灵感来自 [Codex Composer predictions](https://help.openai.com/en/articles/20001601-composer-predictions) 和 [B 站视频演示](https://www.bilibili.com/video/BV1YrSHztE3w/)。相关机制见 [Antigravity 自定义 Agent 文档](https://antigravity.google/docs/subagents/) 和 [ACP 文档](https://antigravity.google/docs/ide/extensions/acp/)。

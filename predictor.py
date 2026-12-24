@@ -16,7 +16,16 @@ NAME = "tab-predict"
 MODEL = "claude-sonnet-5-5"
 # 发布包使用自编写的提示词，开发者可选择仅本地使用的覆盖文件。
 override = ROOT / "codex-5.3.txt"
-PROMPT = (override if override.is_file() else ROOT / "prompt.txt").read_text(encoding="utf8")
+def prompt_for(mode="tuned"):
+    """每轮按固定文件名选取基础提示词，保留本机覆盖文件。"""
+    if mode not in ("base", "tuned"):
+        raise ValueError("未知提示词模式")
+    path = override if override.is_file() else ROOT / "prompt.txt"
+    base = path.read_text(encoding="utf-8-sig")
+    if mode == "base":
+        return base
+    extra = (ROOT / "adjustments.txt").read_text(encoding="utf-8-sig")
+    return base.rstrip() + "\n\n" + extra
 
 
 def pack(messages):
@@ -172,7 +181,7 @@ def resolve_model(session, selection):
     return model, level
 
 
-def run(w, text=None, selection=None):
+def run(w, text=None, selection=None, prompt_mode="tuned"):
     c, cwd, log = w
     start = time.monotonic()
     r, _ = c.call("session/new", cwd=cwd, mcpServers=[])
@@ -195,7 +204,7 @@ def run(w, text=None, selection=None):
             return sid, elapsed
         check_log(log)
         result, answer = c.call("session/prompt", **args,
-            prompt=[{"type": "text", "text": PROMPT + "\n\n对话数据：\n" + text}])
+            prompt=[{"type": "text", "text": prompt_for(prompt_mode) + "\n\n对话数据：\n" + text}])
         if result.get("stopReason") != "end_turn":
             check_quota(result)
             raise RuntimeError("预测中断")
@@ -218,7 +227,7 @@ if __name__ == "__main__":
                 req = json.loads(line)
                 try:
                     if isinstance(req, dict):
-                        reply = run(w, context(req["messages"], req.get("examples", [])), req["selection"])
+                        reply = run(w, context(req["messages"], req.get("examples", [])), req["selection"], req.get("promptMode", "tuned"))
                     else:
                         reply = run(w, context(req))
                 except QuotaError:

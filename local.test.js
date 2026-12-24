@@ -39,6 +39,14 @@ test('跟随、同模型低强度、固定 Sonnet',()=>{
   assert.deepEqual(forModel(s,'low'),{name:s.name,level:'low'});
   assert.deepEqual(forModel(s,'sonnet'),{name:'Claude Sonnet 5.5',level:'low'});
 });
+test('旧安装默认调整版，原句版持久化，忽略未知选项',t=>{
+  const l=make(t);
+  assert.equal(l.public().prefs.promptMode,'tuned');
+  l.update({type:'settings',key:'promptMode',value:'base'});
+  l.update({type:'settings',key:'promptMode',value:'unknown'});
+  assert.equal(new Local(path.dirname(l.file)).prefs.promptMode,'base');
+  assert.equal(l.prefs.policy,'follow');
+});
 test('执行期间只保留最后一项',async()=>{
   let release;const delay=new Promise(r=>release=r),calls=[],skipped=[];
   const q=new Latest(async j=>{calls.push(j.id);await delay});

@@ -1,10 +1,26 @@
 """离线验证预测原型，无需启动 agy。"""
 import json
 import unittest
+from unittest.mock import patch
+import tempfile
+from pathlib import Path
 import predictor as p
 
 
 class Tests(unittest.TestCase):
+    def test_prompt_modes(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(p, "override", Path(d)/"local.txt"):
+            default = (p.ROOT/"prompt.txt").read_text("utf8")
+            extra = (p.ROOT/"adjustments.txt").read_text("utf8")
+            self.assertIn("参考用户自己的原话", extra)
+            self.assertEqual(p.prompt_for("base"), default)
+            self.assertEqual(p.prompt_for(), default.rstrip()+"\n\n"+extra)
+            p.override.write_text("测试原句", encoding="utf8")
+            self.assertEqual(p.prompt_for("base"), "测试原句")
+            self.assertEqual(p.prompt_for("tuned"), "测试原句\n\n"+extra)
+            with self.assertRaises(ValueError):
+                p.prompt_for("../other")
+
     def test_budget(self):
         msgs = [{"role": r, "text": "字"*999} for r in ["user", "assistant"]*5]
         msgs.append({"role": "tool", "text": "丢弃"})
@@ -52,14 +68,18 @@ class Tests(unittest.TestCase):
                     return {"configOptions": [{"id":"model","currentValue":p.MODEL},
                             {"id":"thought_level","currentValue":"low"}]}, ""
                 if method == "session/prompt":
+                    prompts.append(kw["prompt"][0]["text"])
                     return {"stopReason":"end_turn"}, '{"suggestion":"先测一下"}'
         class Log:
             def read_text(self, **kw):
                 return "Advertising available models"
-        calls = []
+        calls, prompts = [], []
         self.assertEqual(p.run((Fake(), ".", Log()), "[]")["suggestion"], "先测一下")
         self.assertEqual(calls[-1], "session/close")
         self.assertEqual(calls.count("session/prompt"), 1)
+        p.run((Fake(), ".", Log()), "[]", prompt_mode="base")
+        self.assertTrue(prompts[0].startswith(p.prompt_for("tuned")))
+        self.assertEqual(prompts[1], p.prompt_for("base") + "\n\n对话数据：\n[]")
 
 
 if __name__ == "__main__":

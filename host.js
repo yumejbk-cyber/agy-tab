@@ -8,6 +8,9 @@ const {Local,Latest,forModel}=require('./local');
 const dir=path.join(os.homedir(),'.gemini','antigravity','plugin_data','agy-tab');
 fs.mkdirSync(dir,{recursive:true});
 const local=new Local(dir),limits=new Map();
+function snapshot(){
+  return {...local.public(),customPrompt:fs.existsSync(path.join(__dirname,'codex-5.3.txt'))};
+}
 let idle;
 const lock=path.join(dir,'running'),state=path.join(dir,'status.json');
 const owner=randomUUID(),pages=new Map();
@@ -57,7 +60,7 @@ function start(){
 function predict(messages,selection){
   clearTimeout(idle);
   const proc=child||start();
-  report('预测中',{model:selection.name,level:selection.level,usage:null,seconds:null,resume:null});
+  report('预测中',{model:selection.name,promptMode:local.prefs.promptMode,level:selection.level,usage:null,seconds:null,resume:null});
   return new Promise(resolve=>{
     const timeout=setTimeout(()=>fail(proc),65000);
     waiting=result=>{
@@ -68,14 +71,14 @@ function predict(messages,selection){
       idle.unref();
       resolve(result);
     };
-    proc.stdin.write(JSON.stringify({messages,selection,examples:local.examples(messages)})+'\n');
+    proc.stdin.write(JSON.stringify({messages,selection,promptMode:local.prefs.promptMode,examples:local.examples(messages)})+'\n');
   });
 }
 function invoke(page,fn,...args){
   return page.c.evaluate(inWorkbench(page.t,fn,owner,...args));
 }
 function sync(){
-  const data=local.public();
+  const data=snapshot();
   for(const page of pages.values()){
     void invoke(page,(o,d)=>{if(window.__agyTab?.owner===o)window.__agyTab.sync(d)},data).catch(()=>{});
   }
@@ -121,7 +124,7 @@ async function poll(page){
   try{
     const r=await invoke(page,id=>window.__agyTab?.owner===id?window.__agyTab.collect():{install:true});
     if(r?.install){
-      const editor=await invoke(page,install,page.wake,local.public());
+      const editor=await invoke(page,install,page.wake,snapshot());
       report(editor?'已挂载':'等待输入框');
     }
     if(r?.events?.length){

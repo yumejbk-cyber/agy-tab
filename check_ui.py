@@ -64,8 +64,15 @@ e.innerHTML='<br>';const records=t.collect().events;
 ok(records.some(x=>x.type==='direct'&&x.saved===5));ok(!records.some(x=>x.type==='sample'));
 id=ask();t.show(id,'前缀再点一下');typed('前缀');ghost().querySelector('kbd').click();ok(e.textContent==='前缀再点一下');
 e.innerHTML='<br>';
+id=ask();
 const menu=()=>document.querySelector('#agy-tab-settings')?.shadowRoot;
 key('.',{code:'Period',altKey:true});ok(!!menu());ok(menu().querySelector('[data-switch=learn]').getAttribute('aria-checked')==='false');
+const choice=menu().querySelector('#prompt');
+ok(choice.value==='tuned');choice.value='base';choice.dispatchEvent(new Event('change'));
+ok(!t.show(id,'上一档的迟到结果'));
+ok(t.collect().events.some(ev=>ev.key==='promptMode'&&ev.value==='base'));
+ok(menu().querySelector('#prompt-note').textContent.includes('原句'));
+ok(menu().querySelector('#model').value==='follow');
 menu().querySelector('[data-mode=manual]').click();key('Escape');ok(!menu());
 b.append(stop);t.tick();stop.remove();t.tick();now+=3000;ok(!t.tick());
 id=ask();t.show(id,'试一下');ok(!!ghost());key('Escape');
@@ -85,4 +92,4 @@ with tempfile.TemporaryDirectory() as d:
     proc=subprocess.run([r'C:\Program Files\Google\Chrome\Application\chrome.exe','--headless','--disable-gpu','--no-first-run','--disable-background-networking','--user-data-dir='+d+'/edge','--dump-dom',f.as_uri()],capture_output=True,timeout=25,creationflags=subprocess.CREATE_NO_WINDOW)
     out=proc.stdout.decode('utf8')
     print(out.split('<title>')[-1].split('</title>')[0])
-    assert '<title>通过64</title>' in out
+    assert '<title>通过69</title>' in out
