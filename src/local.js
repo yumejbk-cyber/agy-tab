@@ -4,7 +4,7 @@ const {Background}=require('./background');
 const {models}=require('./runtime');
 const defaults={mode:'auto',promptMode:'enhanced',model:'follow',policy:'follow',learn:false,prefix:true,background:false};
 const levels=['low','medium','high','xhigh'];
-const allowed={promptMode:['base','enhanced','tuned','natural'],mode:['auto','manual','off'],model:['follow',...Object.keys(models)],policy:['follow',...levels],learn:[true,false],prefix:[true,false],background:[true,false]};
+const allowed={promptMode:['base','enhanced','plus','tuned','natural'],mode:['auto','manual','off'],model:['follow',...Object.keys(models)],policy:['follow',...levels],learn:[true,false],prefix:[true,false],background:[true,false]};
 function filter(text){
   // 仅收短口语，尽量排除地址、账号、编号、项目路径、链接和凭据。
   return typeof text==='string' && text.length>=2 && text.length<=48 &&
@@ -92,7 +92,7 @@ class Local {
   examples(rows){
     if(!this.prefs.learn)return [];
     const topic=category(rows.at(-1).text+' '+(rows.at(-2)?.text||''));
-    if(this.prefs.promptMode==='enhanced')return selectStyle(this.samples,rows,topic);
+    if(['enhanced','plus'].includes(this.prefs.promptMode))return selectStyle(this.samples,rows,topic);
     return this.samples.slice().reverse().filter(x=>!rows.some(m=>m.text===x.text))
       .sort((a,b)=>Number(b.topic===topic)-Number(a.topic===topic)).slice(0,3).map(x=>x.text);
   }
@@ -238,6 +238,8 @@ class Suggestions {
     const ok=req.background?false:await this.invoke((o,id,s)=>window.__agyTab?.owner===o&&window.__agyTab.show(id,s),req.id,text);
     if(req.chat&&this.inflight.get(req.chat)!==req.id)return false;
     this.finish(req);
+    // 文件审阅只在本轮显示，不写建议缓存或上一轮记忆。
+    if(req.review)return ok;
     if(ok===true||ok==='cached')this.save(req.chat,req,text,ok===true);
     else if(enabled&&req.chat&&req.trigger==='自动'&&text){
       this.save(req.chat,req,text,false);

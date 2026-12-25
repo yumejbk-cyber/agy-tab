@@ -91,17 +91,22 @@ module.exports = function install(owner,wakeName,initial) {
     }
   }
   let lookup, candidate, visit=0;
-  const trace=[];
+  const trace=[], cancels=[];
   function log(ev,extra={}){
-    trace.push({t:Date.now(),ev,p:!!pending,pt:!!pending?.text,g:!!ghost,emp:current?empty(current):null,cmp:composing,...extra});
+    const entry={t:Date.now(),ev,p:!!pending,pt:!!pending?.text,g:!!ghost,emp:current?empty(current):null,cmp:composing,...extra};
+    trace.push(entry);
     if(trace.length>30)trace.shift();
+    if(ev==='cancel'){
+      cancels.push(entry);
+      if(cancels.length>20)cancels.shift();
+    }
   }
   function cancel(leaving=false,reason=''){
     // 切页和编辑器卸载只撤掉当前显示。主动丢弃、采纳及新一轮则同步撤销旧记录。
     const item=pending||candidate;
-    if(item||reason)log('cancel',{leaving,reason});
+    if(item||due||armed)log('cancel',{leaving,reason});
     if(!leaving&&item)emit({type:'forget',id:item.id});
-    lookup=candidate=null;
+    lookup=candidate=null;approved=null;
     manual=false;retries=0;armed=false;due=0;pending=null;conceal();
   }
   function size(){
@@ -178,7 +183,7 @@ module.exports = function install(owner,wakeName,initial) {
       !!prefs.background!==!!next.prefs.background||
       prefs.promptMode!==(next.prefs.promptMode||'enhanced');
     prefs={model:'follow',promptMode:'enhanced',...next.prefs};
-    if(change){cancel();submitted=0}
+    if(change){cancel(false,reset?'cacheRev':'sync');submitted=0;resetDeck()}
     if(!prefs.learn||prefs.mode==='off'){hand=false;if(sent)sent.learn=false}
     if(panel && section==='stats')paint();
     if(panel && section==='prefs')refresh();
@@ -236,7 +241,7 @@ module.exports = function install(owner,wakeName,initial) {
       !/[\r\n]/.test(current.innerText.trim()) && value.length<=48;
     sent={value,before:lastUser(),accepted,learn,until:Date.now()+30000,
       topic:['开玩笑','玩梗','吐槽','还嘴','逗一下','哈哈','笑死','斗嘴','错误','失败','报错','建议','方案','选择','验证','测试','确认','完成','成功'].find(x=>topic.includes(x))||''};
-    cancel();previous=JSON.stringify(rows.slice(-2));submitted=Date.now()+90000;
+    cancel(false,'send');previous=JSON.stringify(rows.slice(-2));submitted=Date.now()+90000;
     track(value,Date.now());
     wake(150);
   }
@@ -255,11 +260,16 @@ module.exports = function install(owner,wakeName,initial) {
     const value=compact((user.querySelector('[data-quotable=true]')||user).textContent);
     return value.length<=4096?value:'';
   }
-  function sameTurn(){
-    return pending && location.href===path && visible(current) && !running(current) &&
-      pending.model===JSON.stringify(model(current)) && (pending.silent?pending.silent===unanswered()&&pending.node===lastUser():
-        pending.snapshot===JSON.stringify(messages(current,true).slice(-2)));
+  function turnDiff(){
+    if(!pending)return 'noPending';
+    if(location.href!==path)return 'href';
+    if(!visible(current))return 'hidden';
+    if(running(current))return 'running';
+    if(pending.model!==JSON.stringify(model(current)))return 'model';
+    if(pending.silent)return pending.silent===unanswered()&&pending.node===lastUser()?'':'silent';
+    return pending.snapshot===JSON.stringify(messages(current,true).slice(-2))?'':'snapshot';
   }
+  const sameTurn=()=>!turnDiff();
   // 仅在普通纯文本末尾续写。中间编辑、选区、附件和中文组词交由宿主处理。
   function suffix(){
     if(!pending?.text||!current||composing)return '';
@@ -295,7 +305,8 @@ module.exports = function install(owner,wakeName,initial) {
   function restore(){
     if(!pending||!current||closed)return;
     if(composing||document.hidden){conceal();return}
-    if(!sameTurn()){cancel(path!==location.href||!visible(current),'sameTurn');return}
+    const diff=turnDiff();
+    if(diff){cancel(path!==location.href||!visible(current),'sameTurn:'+diff);return}
     if(!pending.text){
       if(!empty(current))return conceal();
       if(!notice?.isConnected)hint('预测中',65000,true);
@@ -333,7 +344,7 @@ module.exports = function install(owner,wakeName,initial) {
       const sel=getSelection();sel.removeAllRanges();sel.addRange(r);
     }
     accepted=record;dirty=true;assisted.add(record.text);
-    cancel();
+    cancel(false,'accept');
     const ok=document.execCommand('insertText',false,added);
     if(!ok)accepted=null;
     else if(!matchMedia('(prefers-reduced-motion: reduce)').matches)current.animate([{opacity:.77},{opacity:1}],{duration:140});
@@ -346,9 +357,10 @@ module.exports = function install(owner,wakeName,initial) {
   }
   function show(id,text,error){
     if(!pending || pending.id!==id || pending.text)return false;
-    if(!sameTurn()){cancel();return false}
+    const diff=turnDiff();
+    if(diff){cancel(false,'show:'+diff);return false}
     if(!text){
-      const notify=pending.manual;cancel();
+      const notify=pending.manual;cancel(false,error?'showError':'emptyResult');
       if(notify)hint(error||'本次暂无建议');
       return false;
     }
@@ -411,7 +423,7 @@ module.exports = function install(owner,wakeName,initial) {
     const changed=path!==location.href;
     if(changed||e!==current){
       const carry=!changed&&armed,remaining=due;
-      if(changed||!e||!pending)cancel(true);else conceal();
+      if(changed||!e||!pending)cancel(true,changed?'route':!e?'noEditor':'rebind');else conceal();
       if(!changed&&remaining&&e&&empty(e))due=remaining;
       composing=false;ro.disconnect();watch.disconnect();editorWatch.disconnect();current=e;path=location.href;
       if(e){
@@ -429,7 +441,7 @@ module.exports = function install(owner,wakeName,initial) {
   // SPA 不一定重建输入框。立刻撤销旧请求，处理在两次宿主轮询之间切走又返回的情形。
   function routeChanged(){
     if(path===location.href)return;
-    cancel(true);clearTurn();ro.disconnect();watch.disconnect();editorWatch.disconnect();
+    cancel(true,'routeChanged');clearTurn();ro.disconnect();watch.disconnect();editorWatch.disconnect();
     current=null;path=undefined;composing=false;
     wake(0);
   }
@@ -442,15 +454,18 @@ module.exports = function install(owner,wakeName,initial) {
     last=Date.now();
     const e=bindEditor();
     if(!e)return;
+    if(approved&&(approved.scope!==deckTurn()||approved.node!==lastUser())){
+      cancel(false,'deckChanged');hint('对话已变化，本次未使用文件线索');return;
+    }
     confirm();
-    if(prefs.mode==='off'){cancel();hand=false;sent=null;return}
+    if(prefs.mode==='off'){cancel(false,'modeOff');hand=false;sent=null;return}
     if(running(e)){
       // 新建对话可能从首页进入，第一条消息的发送按钮位于尚未挂载的页面。
       if(!armed&&background()&&!submitted){
         const user=lastUser();
         if(user)track((user.querySelector('[data-quotable=true]')||user).textContent,Date.now(),true);
       }
-      if(pending||due)cancel();
+      if(pending||due)cancel(false,'running');
       armed=prefs.mode==='auto';submitted=0;return;
     }
     if(armed){
@@ -488,10 +503,10 @@ module.exports = function install(owner,wakeName,initial) {
         }
         return;
       }
-      const requested=manual;cancel();if(requested)hint('暂无可读取的回复');return;
+      const requested=manual;cancel(false,'noRows');if(requested)hint('暂无可读取的回复');return;
     }
     const selection=model(e);
-    if(!selection.name){const requested=manual;cancel();if(requested)hint('无法识别当前模型');return}
+    if(!selection.name){const requested=manual;cancel(false,'noModel');if(requested)hint('无法识别当前模型');return}
     const sources=[];
     const snapshot=JSON.stringify(messages(e,true,sources).slice(-2));
     if(!snapshot || snapshot==="[]")return;
@@ -502,7 +517,9 @@ module.exports = function install(owner,wakeName,initial) {
     pending={id:session+'-'+ ++serial,snapshot,manual,model:JSON.stringify(selection)};
     manual=false;submitted=0;retries=0;
     hint('预测中',65000,true);
-    return {id:pending.id,messages:rows,selection,trigger,turn:turnKey(sources)};
+    const review=approved?.text;
+    approved=null;
+    return {id:pending.id,messages:rows,selection,trigger,turn:turnKey(sources),...(review?{review}:{})};
   }
   function collect(){
     const next=tick();
@@ -584,7 +601,7 @@ module.exports = function install(owner,wakeName,initial) {
     if(ev.altKey&&ev.code==='Slash'&&!ev.ctrlKey&&!ev.metaKey&&!ev.shiftKey&&empty(current)&&!running(current)){
       ev.preventDefault();ev.stopImmediatePropagation();
       if(prefs.mode==='off'){hint('已暂停 · Alt + . 打开设置');return}
-      cancel();manual=true;due=Date.now();wake(0);return;
+      cancel(false,'manual');manual=true;due=Date.now();wake(0);return;
     }
     if(ev.key==='Tab'&&ghost&&!ev.altKey&&!ev.metaKey&&!ev.shiftKey&&!ev.ctrlKey&&accept()){
       ev.preventDefault();ev.stopImmediatePropagation();
@@ -592,10 +609,63 @@ module.exports = function install(owner,wakeName,initial) {
   });
 
 
-  let root,backFocus;
+  let root,backFocus,deckPreview,approved;
+  function deckTurn(){
+    if(!current||path!==location.href||!visible(current)||prefs.mode==='off'||prefs.promptMode!=='plus'||
+       running(current)||!empty(current)||composing||document.hidden)return '';
+    const sources=[];
+    if(!messages(current,true,sources).length)return '';
+    return JSON.stringify([path,turnKey(sources),model(current)]);
+  }
+  function deckResult(token,result){
+    if(!panel||section!=='prefs'||!deckPreview||deckPreview.token!==token)return false;
+    const state=deckPreview;
+    if(state.scope!==deckTurn()||state.node!==lastUser())return resetDeck('对话已变化，请重新选取');
+    if(result?.cancelled)return resetDeck('');
+    if(result?.error||!Array.isArray(result?.findings))return resetDeck('检查失败，请确认 PPTX 未加密且不超过 128 MB。');
+    if(!result.findings.length)return resetDeck('没有找到支持的衔接问题，本次未请求模型。');
+    const area=root.querySelector('#deck-findings');
+    area.replaceChildren();
+    root.querySelector('#deck-open').disabled=false;
+    root.querySelector('#deck-status').textContent='只将选中的一条线索连同当前对话发给预测模型。';
+    for(const text of result.findings.slice(0,3)){
+      if(typeof text!=='string'||!text||text.length>480)continue;
+      const card=document.createElement('div'),desc=document.createElement('p'),apply=document.createElement('button');
+      card.className='finding';desc.textContent=text;apply.textContent='用这条预测一次';
+      apply.onclick=ev=>{
+        if(!ev.isTrusted)return;
+        if(state!==deckPreview||state.scope!==deckTurn()||state.node!==lastUser())return resetDeck('对话已变化，请重新选取');
+        cancel(false,'deckApply');submitted=0;closePanel(true);
+        approved={scope:state.scope,node:state.node,text};
+        manual=true;due=Date.now();wake(0);
+      };
+      card.append(desc,apply);area.append(card);
+    }
+    placePanel();
+    return true;
+  }
+  function resetDeck(message=''){
+    deckPreview=null;
+    if(!root||section!=='prefs'||!root.querySelector('#deck-open'))return false;
+    root.querySelector('#deck-open').disabled=prefs.mode==='off';
+    root.querySelector('#deck-status').textContent=message;
+    root.querySelector('#deck-findings').replaceChildren();
+    placePanel();
+    return false;
+  }
+  function pickDeck(ev){
+    if(!ev.isTrusted)return;
+    const scope=deckTurn();
+    if(!scope)return resetDeck('请在有完整回复的对话中，清空输入框后重试。');
+    if(!wakeName)return resetDeck('请在已安装的插件中使用此功能。');
+    resetDeck('等待选择文件…');
+    deckPreview={scope,node:lastUser(),token:crypto.randomUUID()};
+    root.querySelector('#deck-open').disabled=true;
+    emit({type:'pickDeck',token:deckPreview.token});
+  }
   function closePanel(focus=false){
     if(!panel)return;
-    panel.remove();panel=root=null;
+    deckPreview=null;panel.remove();panel=root=null;
     if(focus&&backFocus?.isConnected)backFocus.focus({preventScroll:true});
   }
   function placePanel(){
@@ -654,6 +724,13 @@ module.exports = function install(owner,wakeName,initial) {
       .models .pair span{white-space:nowrap;color:var(--accent)}
       .models .track{height:3px}
       .empty{margin:14px 0 0}
+      #deck{background:var(--field);border-radius:10px;margin:9px 0;padding:8px 11px}
+      #deck .line{min-height:29px}#deck button{color:var(--accent);font-weight:600}
+      #deck button:disabled{color:var(--muted);cursor:default}
+      #deck-status:not(:empty),.finding{display:block;margin-top:7px}
+      .finding{border-top:1px solid var(--line);padding-top:8px}
+      .finding p{color:var(--ink)}.finding button{margin-top:6px}
+      #deck[hidden]{display:none}
     </style>
     <section class="${dark?'dark':'light'}" role="dialog" aria-label="下一句设置与统计">
       <header><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h11M2 11h7M2 17h4M10 16h8m-3-3 3 3-3 3m6-7v8"/></svg>
@@ -691,7 +768,10 @@ module.exports = function install(owner,wakeName,initial) {
     root.querySelector('.cache-note').textContent=data.cacheError?'当前仅用内存，无法保存到本机':'最近 32 个对话 · 本机加密保存';
     root.querySelector('[data-switch=background]').disabled=prefs.mode!=='auto';
     root.querySelector('#prompt').value=prefs.promptMode;
-    root.querySelector('#prompt-note').textContent=prefs.promptMode==='natural'?
+    root.querySelector('#deck').hidden=prefs.promptMode!=='plus';
+    if(!deckPreview)root.querySelector('#deck-open').disabled=prefs.mode==='off';
+    root.querySelector('#prompt-note').textContent=prefs.promptMode==='plus'?
+      '沿用原句底稿，结合交付细节接话。默认只读对话。':prefs.promptMode==='natural'?
       '顺着上文接话、接梗，工作时保留你的限制。':(data.customPrompt?'本机底稿':'内置中文底稿')+
       (prefs.promptMode==='enhanced'?' · 原文不变，保留更多上下文，精选语气样本。':prefs.promptMode==='base'?' · 沿用原句，不追加调整。':' · 参考你的原话，保留任务限制。');
     root.querySelector('.count').textContent='本机已保存 '+data.count+' / 60 条';
@@ -704,7 +784,7 @@ module.exports = function install(owner,wakeName,initial) {
       const choices=models[value];
       if(choices&&!choices.includes(prefs.policy))prefs.policy=choices[0]||'follow';
     }
-    if(key!=='prefix'){cancel();submitted=0}
+    if(key!=='prefix'){cancel(false,'change:'+key);submitted=0;resetDeck()}
     if(key==='learn'||value==='off'){hand=false;if(sent)sent.learn=false}
     if(key==='prefix')restore();
     emit({type:'settings',key,value});refresh();
@@ -712,7 +792,7 @@ module.exports = function install(owner,wakeName,initial) {
   function clearButton(type,b=root.querySelector('footer button')){
     b.onclick=()=>{
       if(b.dataset.confirm==='yes'){
-        if(type==='clearSamples'||type==='clearCache')cancel();
+        if(type==='clearSamples'||type==='clearCache')cancel(false,type);
         emit({type});b.disabled=true;b.textContent='已清空';
       }else{
         const old=b.textContent;b.textContent='确认清空？';b.dataset.confirm='yes';
@@ -721,6 +801,7 @@ module.exports = function install(owner,wakeName,initial) {
     };
   }
   function paint(){
+    deckPreview=null;
     const main=root.querySelector('main');
     for(const b of root.querySelectorAll('[data-section]'))b.setAttribute('aria-pressed',b.dataset.section===section);
     if(section==='prefs'){
@@ -728,8 +809,13 @@ module.exports = function install(owner,wakeName,initial) {
         <div class="line"><label for="model">预测模型</label><select id="model"><option value="follow">跟随当前模型</option></select></div>
         <div class="line"><label for="level">预测强度</label><select id="level"></select></div>
         <p>仅用于预测，不改变主对话。不可用时停止请求。</p>
-        <div class="line"><label for="prompt">预测提示词</label><select id="prompt" aria-describedby="prompt-note"><option value="base">原句版</option><option value="enhanced">原句增强版</option><option value="tuned">调整版</option><option value="natural">活人版</option></select></div>
+        <div class="line"><label for="prompt">预测提示词</label><select id="prompt" aria-describedby="prompt-note"><option value="base">原句版</option><option value="enhanced">原句增强版</option><option value="plus">原句增强版 Plus</option><option value="tuned">调整版</option><option value="natural">活人版</option></select></div>
         <p id="prompt-note"></p>
+        <div id="deck" hidden>
+          <div class="line"><strong>检查演示稿衔接</strong><button id="deck-open">选择 PPTX…</button></div>
+          <p>本机检查，预览后再决定是否用于本轮。每次预测消耗一次模型额度。</p>
+          <p id="deck-status" role="status"></p><div id="deck-findings"></div>
+        </div>
         <div class="switchrow"><span>后台预测</span><button class="switch" role="switch" data-switch="background" aria-label="后台预测" aria-describedby="background-note"></button></div>
         <p id="background-note">仅自动模式。切走后读取本轮记录供预测，活人版也用它确认空回复。会消耗额度。</p>
         <div class="switchrow"><span>输入时续写匹配的后半句</span><button class="switch" role="switch" data-switch="prefix" aria-label="前缀续写"></button></div>
@@ -740,6 +826,7 @@ module.exports = function install(owner,wakeName,initial) {
         <footer class="note"><span class="cache-note"></span><button id="clear-cache">清空预测缓存</button></footer>`;
       for(const b of main.querySelectorAll('[data-mode]'))b.onclick=()=>change('mode',b.dataset.mode);
       for(const b of main.querySelectorAll('[data-switch]'))b.onclick=()=>change(b.dataset.switch,!prefs[b.dataset.switch]);
+      main.querySelector('#deck-open').onclick=pickDeck;
       main.querySelector('#prompt').onchange=ev=>change('promptMode',ev.target.value);
       const select=main.querySelector('#model');
       for(const name of Object.keys(models))select.add(new Option(name,name));
@@ -787,7 +874,7 @@ module.exports = function install(owner,wakeName,initial) {
     closed=true;clearTimeout(waker);clearTimeout(compTimer);clearTimeout(commitTimer);clearTimeout(restoreTimer);cancel(true,'destroy');closePanel();watch.disconnect();editorWatch.disconnect();ro.disconnect();
     events.abort();clearInterval(timer);style.remove();delete window.__agyTab;
   }
-  window.__agyTab={owner,tick,collect,sync,ready,show,recall,destroy,diag:()=>trace.slice()};
+  window.__agyTab={owner,tick,deckResult,collect,sync,ready,show,recall,destroy,diag:()=>({events:trace.slice(),cancels:cancels.slice()})};
   // 热升级只在同页、同轮、未开始编辑时接回旧版仍可见的建议。
   const carry=window.__agyTabUpgrade;
   if(carry){

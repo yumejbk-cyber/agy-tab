@@ -69,6 +69,13 @@ const menu=()=>document.querySelector('#agy-tab-settings')?.shadowRoot;
 key('.',{code:'Period',altKey:true});ok(!!menu());ok(menu().querySelector('[data-switch=learn]').getAttribute('aria-checked')==='false');
 const choice=menu().querySelector('#prompt');
 ok(choice.value==='enhanced');
+ok(menu().querySelector('#deck').hidden);
+choice.value='plus';choice.dispatchEvent(new Event('change'));
+ok(t.collect().events.some(ev=>ev.key==='promptMode'&&ev.value==='plus'));
+ok(!menu().querySelector('#deck').hidden);
+menu().querySelector('#deck-open').click();
+ok(!t.collect().events.some(ev=>ev.type==='pickDeck'));
+ok(t.deckResult('不匹配',{findings:['泄漏']})===false);
 choice.value='base';choice.dispatchEvent(new Event('change'));
 ok(t.collect().events.some(ev=>ev.key==='promptMode'&&ev.value==='base'));
 choice.value='tuned';choice.dispatchEvent(new Event('change'));
@@ -112,8 +119,20 @@ e.textContent='草稿';e.dispatchEvent(new CompositionEvent('compositionstart',{
 e.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:''}));
 key('Escape');e.innerHTML='<br>';e.dispatchEvent(new KeyboardEvent('keyup',{bubbles:true,key:'Backspace'}));t.tick();
 ok(ghost()?.firstChild.data==='换行残渣恢复');
-ok(Array.isArray(t.diag())&&!JSON.stringify(t.diag()).includes('换行残渣恢复'));
+const d0=t.diag();
+ok(Array.isArray(d0.events)&&Array.isArray(d0.cancels)&&!JSON.stringify(d0).includes('换行残渣恢复'));
 key('Escape');
+for(let i=0;i<20;i++){
+ e.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+ e.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'字'}));
+}
+e.textContent='';
+const d1=t.diag();
+ok(d1.events.every(x=>x.ev!=='cancel')&&d1.cancels.some(x=>x.ev==='cancel'&&x.reason==='escape'&&x.pt===true));
+id=ask();t.show(id,'快照变化检查');
+document.querySelector('.leading-relaxed p').textContent='已更新回复';
+t.tick();
+ok(t.diag().cancels.at(-1)?.reason==='sameTurn:snapshot'&&!JSON.stringify(t.diag()).includes('快照变化检查'));
 e.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));ok(!!menu());
 menu().querySelector('[data-mode=off]').click();key('Escape');key('/',{code:'Slash',altKey:true});ok(!t.tick());
 key('.',{code:'Period',altKey:true});menu().querySelector('[data-mode=auto]').click();
@@ -130,4 +149,4 @@ with tempfile.TemporaryDirectory() as d:
     proc=subprocess.run([r'C:\Program Files\Google\Chrome\Application\chrome.exe','--headless','--disable-gpu','--no-first-run','--disable-background-networking','--user-data-dir='+d+'/edge','--dump-dom',f.as_uri()],capture_output=True,timeout=25,creationflags=subprocess.CREATE_NO_WINDOW)
     out=proc.stdout.decode('utf8')
     print(out.split('<title>')[-1].split('</title>')[0])
-    assert '<title>通过93</title>' in out
+    assert '<title>通过100</title>' in out

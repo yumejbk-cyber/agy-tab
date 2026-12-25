@@ -95,7 +95,9 @@ class Tests(unittest.TestCase):
         log.read_text.side_effect = ["Falling back to default Advertising available models"]
         with self.assertRaises(RuntimeError):
             p.check_log(log)
-        log.read_text.side_effect = [""] * 4
+        log.read_text.side_effect = [""] * 5 + ["Advertising available models"]
+        p.check_log(log)
+        log.read_text.side_effect = [""] * 6
         with self.assertRaises(RuntimeError):
             p.check_log(log)
 
@@ -214,6 +216,40 @@ class Tests(unittest.TestCase):
         self.assertEqual(prompts[2], prompts[0])
         self.assertEqual(prompts[0], p.prompt_for("base") + "\n\n对话数据：\n[]")
         self.assertEqual(prompts[1], p.prompt_for("tuned") + "\n\n对话数据：\n[]")
+
+    def test_isolated_gemini_dir(self):
+        with tempfile.TemporaryDirectory() as d:
+            gdir = p.prepare_isolated_gemini_dir(d)
+            cfg = gdir / "config"
+            self.assertTrue((cfg / "plugins").is_dir())
+            self.assertEqual(list((cfg / "plugins").iterdir()), [])
+            self.assertEqual(json.loads((cfg / "mcp_config.json").read_text("utf-8")), {"mcpServers": {}})
+            self.assertEqual(json.loads((cfg / "hooks.json").read_text("utf-8")), {})
+            self.assertEqual(json.loads((cfg / "config.json").read_text("utf-8"))["plugins"]["swarm"]["enabled"], False)
+        seen = {}
+        class FakeProc:
+            def __init__(self, cmd, **kw):
+                seen["cmd"] = cmd
+                seen["cwd"] = kw["cwd"]
+                self.stdin = type("S", (), {"close": lambda self: None})()
+                self.stdout = []
+            def wait(self, timeout=None):
+                return 0
+            def kill(self):
+                pass
+        class FakeClient:
+            def __init__(self, proc):
+                pass
+            def call(self, method, **kw):
+                return {"agentCapabilities": {"sessionCapabilities": {"close": {}}}}, ""
+        with patch.object(p.shutil, "which", return_value="agy"), \
+             patch.object(p.subprocess, "Popen", side_effect=FakeProc), \
+             patch.object(p, "Client", FakeClient):
+            with p.worker() as (_, cwd, _):
+                idx = seen["cmd"].index("--gemini-dir")
+                gdir_arg = Path(seen["cmd"][idx + 1])
+                self.assertEqual(gdir_arg, Path(cwd) / ".gemini-isolated")
+                self.assertNotEqual(gdir_arg.resolve(), (Path.home() / ".gemini").resolve())
 
 
 if __name__ == "__main__":

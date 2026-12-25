@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
-const {spawn}=require('node:child_process');
+const {spawn,execFile}=require('node:child_process');
 const {randomUUID}=require('node:crypto');
 const {discover,connect,inWorkbench}=require('./cdp');
 const install=require('./runtime');
@@ -64,7 +64,7 @@ function start(){
   proc.on('exit',()=>fail(proc));
   return proc;
 }
-function predict(messages,selection,prevSuggestion=null){
+function predict(messages,selection,prevSuggestion=null,review=null){
   clearTimeout(idle);
   const proc=child||start();
   report('预测中',{model:selection.name,promptMode:local.prefs.promptMode,level:selection.level,usage:null,seconds:null,
@@ -81,6 +81,7 @@ function predict(messages,selection,prevSuggestion=null){
     };
     const payload={messages,selection,promptMode:local.prefs.promptMode,examples:local.examples(messages)};
     if(prevSuggestion)payload.prevSuggestion=prevSuggestion;
+    if(review)payload.review=review;
     proc.stdin.write(JSON.stringify(payload)+'\n');
   });
 }
@@ -117,7 +118,9 @@ async function runJob({page,req}){
   if(valid!==true)return deliver(page,id,null,'输入状态已变化');
   if(closing||local.prefs.mode==='off'||(trigger==='自动'&&local.prefs.mode!=='auto'))return deliver(page,id,null,'已暂停');
   const start=Date.now();
-  const result=await predict(messages,actual,page.cache.lastFor(req.chat));
+  if(req.review&&(trigger!=='手动'||req.background||local.prefs.promptMode!=='plus'||
+      typeof req.review!=='string'||req.review.length>480))return deliver(page,id,null,'审阅已过期');
+  const result=await predict(messages,actual,req.review?null:page.cache.lastFor(req.chat),req.review);
   if(!result||result.error){
     const count=(limit?.count||0)+1;
     const quota=result?.error==='quota';
@@ -161,12 +164,29 @@ function checkBackground(page,user){
   if(target.cache.chat===req.chat)void target.cache.replay().catch(()=>{});
   enqueue(target,req);
 }
+// 工作台只可请求打开系统选择器，不能指定路径。助手消息及链接不会触发读盘。
+function pickDeck(page,token){
+  if(local.prefs.promptMode!=='plus'||local.prefs.mode==='off'||typeof token!=='string'||token.length>64)return;
+  const reply=result=>invoke(page,(o,t,r)=>window.__agyTab?.owner===o&&window.__agyTab.deckResult(t,r),
+    token,result).catch(()=>{});
+  if(page.picker)return void reply({error:true});
+  page.picker=execFile('python',['-B',path.join(__dirname,'deck.py')],
+    {windowsHide:true,cwd:ROOT,timeout:120000,maxBuffer:16384,env:{...process.env,PYTHONUTF8:'1'}},
+    (err,out)=>{
+      page.picker=null;
+      if(closing||page.c.closed)return;
+      let result={error:true};
+      try{if(!err)result=JSON.parse(out)}catch{}
+      void reply(result);
+    });
+}
 async function poll(page){
   if(closing||!page.wake)return;
   if(page.polling){page.again=true;return}
   page.polling=true;
   try{
     const r=await page.cache.collect(background());
+    page.lastPoll=Date.now();
     if(r?.state==='outside'){
       if(page.mounted!==null){
         page.mounted=null;
@@ -184,6 +204,7 @@ async function poll(page){
       const before=local.rev;
       for(const e of r.events){
         if(['forget','watch','unwatch'].includes(e.type))continue;
+        if(e.type==='pickDeck'){pickDeck(page,e.token);continue}
         if(e.type==='clearCache'||e.type==='clearSamples'||(e.type==='settings'&&e.key!=='prefix')){
           for(const other of pages.values())other.cache.clear();
         }
@@ -220,7 +241,7 @@ async function main(){
           pages.set(t.socket,{t,c});
           const page=pages.get(t.socket);
           page.cache=new Suggestions((fn,...args)=>invoke(page,fn,...args),bg,saved,prevHistory);
-          c.on('close',()=>pages.delete(t.socket));
+          c.on('close',()=>{page.picker?.kill();pages.delete(t.socket)});
           page.wake='__agtWake'+randomUUID().replaceAll('-','');
           c.on('Runtime.bindingCalled',({name})=>{
             if(name===page.wake)void poll(page);
@@ -232,11 +253,15 @@ async function main(){
     }
     if(pages.size)lastSeen=Date.now();
     else if(Date.now()-lastSeen>90000)break;
-    for(const page of pages.values())void poll(page);
+    const now=Date.now(),hasBg=background()&&bg.jobs.size>0;
+    for(const page of pages.values()){
+      if(hasBg||page.mounted!==true||!page.lastPoll||now-page.lastPoll>=8000)void poll(page);
+    }
     await delay(2200);
   }
   closing=true;
   await Promise.allSettled([...pages.values()].map(async page=>{
+    page.picker?.kill();
     try{await invoke(page,id=>{if(window.__agyTab?.owner===id)window.__agyTab.destroy()})}
     finally{page.c.close()}
   }));

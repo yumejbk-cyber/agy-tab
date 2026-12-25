@@ -13,7 +13,7 @@ const chrome=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',
   '--user-data-dir='+temp,'--window-size=620,860','--force-device-scale-factor=2','about:blank'],
   {windowsHide:true,stdio:'ignore'});
 // 跑真实宿主、队列和工作台连接。子进程只看临时目录，预测器替换为固定答复。
-async function hostTest({run,key,insert,move,focus,ghost,first,second}){
+async function hostTest({run,key,insert,move,focus,ghost,first,second,c}){
   const home=path.join(temp,'profile'),app=path.join(home,'Antigravity');
   const data=path.join(home,'.gemini','antigravity','plugin_data','agy-tab');
   const logsFor=url=>{
@@ -32,7 +32,8 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second}){
     'import json,sys,time',
     'for line in sys.stdin:',
     '    r=json.loads(line)',
-    '    assert r["selection"]=={"name":"Gemini Neon","level":"low"} and r["promptMode"] in ("enhanced","natural")',
+    '    assert r["selection"]=={"name":"Gemini Neon","level":"low"} and r["promptMode"] in ("enhanced","natural","plus")',
+    '    if r["promptMode"]=="plus": assert r.get("review")=="第3页图示不连贯" and not r.get("prevSuggestion")',
     '    assert len(r["messages"])>=2',
     '    last=r["messages"][-1]["text"]',
     '    if "慢一点" in last: time.sleep(1.5)',
@@ -197,6 +198,35 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second}){
     await run('document.querySelector(".leading-relaxed p").textContent="迟到的正文";true');
     await waitFor(async()=>await ghost()==='','出现迟到正文后空回复建议还在');
     console.log('已确认的沉默只触发一次，迟到的正文会撤掉建议');
+    // 测试进程只返回静态摘要，不打开系统对话框。用浏览器的真实点击验证预览和确认分离。
+    fs.writeFileSync(path.join(homeSrc,'deck.py'),'import json; print(json.dumps({"findings":["第3页图示不连贯"]}))');
+    await focus();await key('.','Period',1);
+    const menu='document.querySelector("#agy-tab-settings")?.shadowRoot';
+    const clickControl=async selector=>{
+      const pt=await run('(()=>{const e='+menu+'.querySelector('+JSON.stringify(selector)+');e.scrollIntoView({block:"center"});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()');
+      for(const type of ['mousePressed','mouseReleased'])await c.call('Input.dispatchMouseEvent',{type,...pt,button:'left',clickCount:1});
+    };
+    await run('(()=>{const q='+menu+'.querySelector("#prompt");q.value="plus";q.dispatchEvent(new Event("change"));return true})()');
+    await waitFor(()=>JSON.parse(fs.readFileSync(path.join(data,'preferences.json'),'utf8')).prefs.promptMode==='plus','Plus 设置没有保存');
+    await clickControl('#deck-open');
+    const previewed=()=>run('!!'+menu+'?.querySelector(".finding button")');
+    await waitFor(previewed,'没有展示文件摘要');
+    assert.equal(calls(),'1111111','预览不应请求模型');
+    await run('document.querySelector(".leading-relaxed p").textContent="换了一轮";true');
+    await clickControl('.finding button');
+    await pause(300);
+    assert.equal(calls(),'1111111','轮次已改变仍发出了文件摘要');
+    assert.equal(await previewed(),false);
+    await clickControl('#deck-open');
+    await waitFor(previewed,'第二次预览失败');
+    await clickControl('.finding button');
+    await waitFor(async()=>await ghost()==='下一步呢','文件审阅未产生预测');
+    assert.equal(calls(),'11111111');
+    assert.ok(!JSON.stringify(await run('window.__agyTab.diag()')).includes('第3页'));
+    await move(first);await pause(220);await move(second);await pause(320);
+    assert.equal(await ghost(),'','文件建议不应随切换恢复');
+    assert.equal(calls(),'11111111');
+    console.log('Plus 检查通过，预览不发请求、换轮丢弃、确认一次预测一次、切回不重放');
     console.log('真实宿主通过过渡汇报跳过、中途瞄一眼、排队切走降级、无建议清提示、重启续盯与清空缓存检查');
   }finally{await stopHost()}
 }
@@ -477,7 +507,7 @@ async function main(){
       assert.equal((await run(inWorkbench({url:first.replace('127.0.0.1','localhost')},()=>true))).state,'outside');
       await invoke(()=>window.__agyTab.destroy());
       await move(first);
-      await hostTest({run,key,insert,move,focus,ghost,first,second});
+      await hostTest({run,key,insert,move,focus,ghost,first,second,c});
       console.log('通过同窗切换、首页返回、草稿保留、过期响应隔离、自动预测和工作台边界检查');
     }finally{server.close()}
     const demoFile=path.join(ROOT,'docs','demo.html');

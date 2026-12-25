@@ -58,6 +58,15 @@ test('预测强度独立切换，原有低强度设置和固定 Sonnet 兼容',t
   fs.writeFileSync(l.file,JSON.stringify({prefs:{model:'未知模型'}}));
   assert.equal(new Local(path.dirname(l.file)).prefs.mode,'off');
 });
+test('文件线索得到的建议不写缓存和历史',async()=>{
+  const cache=new Suggestions(async()=>true);
+  const req={id:'once',chat:'fake',turn:'turn',review:'本轮测试',selection:{name:'test'},trigger:'手动'};
+  cache.begin(req);
+  assert.equal(await cache.deliver(req,'建议',true),true);
+  assert.equal(cache.items.size,0);
+  assert.equal(cache.lastFor(req.chat),null);
+  assert.equal(cache.inflight.size,0);
+});
 test('默认使用原句增强版，保留已选的原句版和调整版，忽略未知选项',t=>{
   const l=make(t);
   assert.equal(l.public().prefs.promptMode,'enhanced');

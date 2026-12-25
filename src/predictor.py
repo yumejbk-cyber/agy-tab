@@ -3,6 +3,7 @@ import argparse
 import json
 import pathlib
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -21,7 +22,7 @@ def prompt_for(mode="base"):
     """每轮按固定文件名选取基础提示词，保留本机覆盖文件。"""
     if mode == "natural":
         return (PROMPTS / "natural.txt").read_text(encoding="utf-8-sig")
-    if mode == "enhanced":
+    if mode in ("enhanced", "plus"):
         return prompt_for("base")
     if mode not in ("base", "tuned"):
         raise ValueError("未知提示词模式")
@@ -162,12 +163,34 @@ def _enhanced(messages, examples):
     return json.dumps(recent, ensure_ascii=False), samples
 
 
-def context(messages, examples=(), mode="base", prev_suggestion=None):
+def _plus(messages, review):
+    """只在交付和明确的角色互动中补充视角，普通对话沿用原句增强版。"""
+    last = messages[-1]["text"]
+    user = _last_user_text(messages)
+    if review and (not isinstance(review, str) or len(review)>480 or len(review.splitlines())!=1):
+        raise ValueError("审阅摘要异常")
+    if re.search(r"到这里|先这样|不用回|别再|就这样|晚安|结束了|不用建议",user):
+        return ""
+    if review or (re.search(r"已完成|做好|做完|改好|导出|演示稿|交付|第\s*\d+\s*[到至–—-]\s*\d+\s*页|预览图|已实现", last)
+                  and re.search(r"预览|页面|播放|动画|界面|布局|展示|交互|幻灯片|[Pp][Pp][Tt]|第.{1,8}页", last)):
+        data = {"视角":"用户正验收作品。结合用户之前在意的细节，找一处会让用户停下来追问的具体衔接或体验问题。"
+                        "证据够时把一个有画面感的改法说成用户自己的试探或商量，优先保留原对象和页数。"
+                        "不假装已看过或实测，不杜撰缺陷，不说空泛的验收客套话。线索不足按正常对话预测。"}
+        if review:
+            data["本轮PPT结构线索（静态推断，未播放）"] = review
+        return "\n补充情境：" + json.dumps(data,ensure_ascii=False)
+    if re.search("接梗|还嘴|斗嘴|输入框.{0,10}(回|怼|骂)|对骂|你俩|接戏",user+last):
+        return "\n补充情境：这轮在接戏。若轮到被点名的角色，顺着对方刚说的具体细节回一句，保留用户的说话节奏。"
+    return ""
+
+
+def context(messages, examples=(), mode="base", prev_suggestion=None, review=None):
     prev = _clean_prev(prev_suggestion)
     adopted = bool(prev and prev == _last_user_text(messages))
-    if mode == "enhanced":
+    if mode in ("enhanced", "plus"):
         recent, samples = _enhanced(messages, examples)
-        return _format_context(recent, samples, prev, adopted)
+        extra = _plus(messages, review) if mode == "plus" else ""
+        return _format_context(recent, samples, prev, adopted) + extra
     if mode == "natural":
         return _dialogue(messages, examples, prev)
     recent = pack(messages)
@@ -230,7 +253,7 @@ def parse(text, mode="base"):
 
 def check_log(log):
     # 新进程初始化时日志可能稍后才落盘。只等待本地日志，不重发任何模型请求。
-    for delay in (0, .05, .15, .30):
+    for delay in (0, .05, .15, .30, .5, 1.0):
         if delay:
             time.sleep(delay)
         try:
@@ -302,13 +325,25 @@ class Client:
                 return msg["result"], "".join(parts)
 
 
+def prepare_isolated_gemini_dir(base):
+    """构造极简隔离 --gemini-dir：保留系统 keyring OAuth，阻断宿主插件、MCP 与 Hooks 克隆。"""
+    gdir = pathlib.Path(base) / ".gemini-isolated"
+    cfg = gdir / "config"
+    (cfg / "plugins").mkdir(parents=True, exist_ok=True)
+    (cfg / "mcp_config.json").write_text('{"mcpServers":{}}', encoding="utf-8")
+    (cfg / "hooks.json").write_text("{}", encoding="utf-8")
+    (cfg / "config.json").write_text('{"plugins":{"swarm":{"enabled":false}},"sidecars":{}}', encoding="utf-8")
+    return gdir
+
+
 @contextmanager
 def worker():
-    with tempfile.TemporaryDirectory(prefix="agy-tab-") as d:
+    with tempfile.TemporaryDirectory(prefix="agy-tab-", ignore_cleanup_errors=True) as d:
         log = pathlib.Path(d) / "acp.log"
+        gdir = prepare_isolated_gemini_dir(d)
         shutil.copytree(PROMPTS / "worker/.agents", pathlib.Path(d) / ".agents")
         proc = subprocess.Popen([shutil.which("agy"), "acp", "--agent", NAME,
-            "--gemini-dir", str(pathlib.Path.home() / ".gemini"), "--disable-telemetry", "--include-default-customizations=false",
+            "--gemini-dir", str(gdir), "--disable-telemetry", "--include-default-customizations=false",
             "--cli_log_file", str(log)], cwd=d, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
@@ -393,7 +428,7 @@ if __name__ == "__main__":
                 try:
                     if isinstance(req, dict):
                         mode = req.get("promptMode", "enhanced")
-                        reply = run(w, context(req["messages"], req.get("examples", []), mode, req.get("prevSuggestion")), req["selection"], mode)
+                        reply = run(w, context(req["messages"], req.get("examples", []), mode, req.get("prevSuggestion"), req.get("review")), req["selection"], mode)
                     else:
                         reply = run(w, context(req, mode="enhanced"), prompt_mode="enhanced")
                 except QuotaError:

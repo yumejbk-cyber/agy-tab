@@ -29,7 +29,7 @@ class SavedSuggestions extends Map {
     this.file=path.join(dir,'suggestions.bin');
     this.local=local;
     this.jobs=new TrackedMap(()=>this.changed());
-    this.failed=false;this.generation=0;this.dirty=false;
+    this.failed=false;this.generation=0;this.dirty=false;this.lastPayload=null;
     if(!fs.existsSync(this.file))return;
     try{
       if(fs.statSync(this.file).size>options.maxBuffer)throw new Error('文件过大');
@@ -65,7 +65,7 @@ class SavedSuggestions extends Map {
   changed(){
     this.generation++;this.dirty=true;
     clearTimeout(this.timer);
-    this.timer=setTimeout(()=>void this.flush(),400);
+    this.timer=setTimeout(()=>void this.flush(),1500);
   }
   set(chat,item){
     super.delete(chat);
@@ -78,7 +78,7 @@ class SavedSuggestions extends Map {
     this.changed();return true;
   }
   clear(){
-    super.clear();Map.prototype.clear.call(this.jobs);this.generation++;this.dirty=false;
+    super.clear();Map.prototype.clear.call(this.jobs);this.generation++;this.dirty=false;this.lastPayload=null;
     clearTimeout(this.timer);
     try{fs.rmSync(this.file,{force:true});this.failed=false}catch{this.failed=true}
   }
@@ -96,12 +96,19 @@ class SavedSuggestions extends Map {
         const entries=[...this].map(([chat,item])=>[chat,{...item,statsName:this.local.events.get(item.id)?.name}]);
         const jobs=this.local.prefs.mode==='auto'&&this.local.prefs.background?
           [...this.jobs].map(([chat,j])=>[chat,{user:j.user,selection:j.selection,at:j.at,observed:!!j.observed,away:!!j.away,until:j.until,done:j.done||null}]):[];
-        const encrypted=await seal(JSON.stringify({version:1,profile:this.profile(),entries,jobs}));
+        const payload=JSON.stringify({version:1,profile:this.profile(),entries,jobs});
+        if(payload===this.lastPayload&&fs.existsSync(this.file)){
+          this.failed=false;
+          return;
+        }
+        const encrypted=await seal(payload);
         if(generation!==this.generation)return;
         fs.writeFileSync(tmp,encrypted,{mode:0o600});
         fs.renameSync(tmp,this.file);
+        this.lastPayload=payload;
         this.failed=false;
       }catch{
+        this.lastPayload=null;
         this.failed=true;
         // 保存失败时不允许旧文件在下次启动时恢复已经丢弃的建议。
         for(const file of [tmp,this.file])try{fs.rmSync(file,{force:true})}catch{}
