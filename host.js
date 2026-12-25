@@ -5,6 +5,7 @@ const {randomUUID}=require('node:crypto');
 const {discover,connect,inWorkbench}=require('./cdp');
 const install=require('./runtime');
 const {Local,Latest,Suggestions,forModel}=require('./local');
+const {Background}=require('./background');
 const {SavedSuggestions}=require('./cache');
 const dir=path.join(os.homedir(),'.gemini','antigravity','plugin_data','agy-tab');
 fs.mkdirSync(dir,{recursive:true});
@@ -36,6 +37,7 @@ if(fs.existsSync(lock)){
 }
 fs.writeFileSync(lock,String(process.pid),{flag:'wx'});
 const saved=new SavedSuggestions(dir,local);
+const bg=new Background(undefined,saved.jobs);
 function owns(){try{return fs.readFileSync(lock,'utf8')===String(process.pid)}catch{return false}}
 function fail(proc){
   if(proc!==child)return;
@@ -101,8 +103,13 @@ async function runJob({page,req}){
   if(limit?.until>Date.now() && trigger!=='手动'){
     return deliver(page,id,null,'当前模型暂停中');
   }
-  const valid=req.background?background()&&!!page.cache.background.match(req.chat,req.turn):
-    await invoke(page,(o,id)=>window.__agyTab?.owner===o&&window.__agyTab.ready(id),id);
+  let valid;
+  if(req.background){
+    valid=background()&&!!page.cache.background.match(req.chat,req.turn);
+  }else{
+    const state=await invoke(page,(o,id,chat)=>window.__agyTab?.owner===o&&window.__agyTab.ready(id,chat),id,req.chat);
+    valid=state===true||((state==='away'||state?.state==='outside')&&req.trigger==='自动'&&!!req.chat&&background()&&page.cache.inflight.get(req.chat)===id);
+  }
   if(valid!==true)return deliver(page,id,null,'输入状态已变化');
   if(closing||local.prefs.mode==='off'||(trigger==='自动'&&local.prefs.mode!=='auto'))return deliver(page,id,null,'已暂停');
   const start=Date.now();
@@ -114,6 +121,10 @@ async function runJob({page,req}){
     limits.set(key,{count,until});
     const msg=quota?'额度或速率受限':result?.error||'预测失败';
     report(msg,{resume:new Date(until).toISOString(),seconds:(Date.now()-start)/1000});
+    if(page.cache.chat===req.chat){
+      page.cache.finish(req);
+      void page.cache.replay(true).catch(()=>{});
+    }
     return deliver(page,id,null,msg);
   }
   limits.delete(key);
@@ -128,16 +139,22 @@ const queue=new Latest(async job=>{
   try{await runJob(job)}finally{job.page.cache.finish(job.req)}
 });
 function enqueue(page,req){
-  void queue.push({page,req,discard:()=>{
+  const demote=!req.background&&req.trigger==='自动'&&!!req.chat&&background();
+  void queue.push({page,req,demote,discard:()=>{
     page.cache.finish(req);
     if(!req.background)return deliver(page,req.id,null,'已跳过旧请求').catch(()=>{});
   }});
 }
 function checkBackground(page){
   if(!background()||closing||page.c.closed)return;
-  const req=page.cache.background.next(page.cache.chat,Date.now(),page.cache.occupied);
+  const active=new Set([...pages.values()].map(p=>p.cache.chat).filter(Boolean));
+  const occupied=new Set([...pages.values()].filter(p=>p.cache.occupied&&p.cache.chat).map(p=>p.cache.chat));
+  const req=page.cache.background.next(active,Date.now(),occupied);
   if(!req)return;
-  page.cache.begin(req);enqueue(page,req);
+  const target=[...pages.values()].find(p=>p.cache.chat===req.chat)||page;
+  target.cache.begin(req);
+  if(target.cache.chat===req.chat)void target.cache.replay().catch(()=>{});
+  enqueue(target,req);
 }
 async function poll(page){
   if(closing||!page.wake)return;
@@ -197,7 +214,7 @@ async function main(){
           const c=await connect(t);
           pages.set(t.socket,{t,c});
           const page=pages.get(t.socket);
-          page.cache=new Suggestions((fn,...args)=>invoke(page,fn,...args),undefined,saved);
+          page.cache=new Suggestions((fn,...args)=>invoke(page,fn,...args),bg,saved);
           c.on('close',()=>pages.delete(t.socket));
           page.wake='__agtWake'+randomUUID().replaceAll('-','');
           c.on('Runtime.bindingCalled',({name})=>{

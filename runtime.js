@@ -113,8 +113,7 @@ module.exports = function install(owner,wakeName,initial) {
     for(const n of nodes){
       const user=n.dataset.testid==='user-message';
       const body=user ? n.querySelector('[data-testid=user-message-content] [data-quotable=true]') || n.querySelector('[data-testid=user-message-content]') :
-        [...n.querySelectorAll('[data-testid=planner-response-text]')].filter(visible).at(-1) ||
-        [...n.querySelectorAll('.leading-relaxed.select-text')].filter(visible).at(-1);
+        [...n.querySelectorAll('[data-testid=planner-response-text], .leading-relaxed.select-text')].filter(visible).at(-1);
       if(!body) {if(n===nodes.at(-1))return []; continue}
       const source=body.textContent;
       if(sources)sources.push(source);
@@ -124,7 +123,9 @@ module.exports = function install(owner,wakeName,initial) {
         continue;
       }
       const clone=body.cloneNode(true);
-      clone.querySelectorAll('button,pre,script,style,svg,[aria-hidden=true],[data-testid*=code-block],table').forEach(x=>x.remove());
+      clone.querySelectorAll('pre,script,style,svg,[aria-hidden=true],[data-testid*=code-block],table').forEach(x=>x.remove());
+      // 保留正文段落与列表中的文件链接芯片文本，仅移除独立操作按钮。
+      clone.querySelectorAll('button').forEach(x=>{if(!x.closest('p,li,h1,h2,h3,h4,h5,h6,blockquote'))x.remove()});
       clone.querySelectorAll('p,li,br').forEach(x=>x.append(' '));
       const raw=clone.textContent.replace(/\s+/g,' ').trim();
       if(!raw){if(n===nodes.at(-1))return [];continue}
@@ -314,7 +315,9 @@ module.exports = function install(owner,wakeName,initial) {
     else if(!matchMedia('(prefers-reduced-motion: reduce)').matches)current.animate([{opacity:.77},{opacity:1}],{duration:140});
     return true;
   }
-  function ready(id){
+  function ready(id,expectedChat){
+    if(outbox.some(e=>e.type==='forget'&&e.id===id))return false;
+    if(expectedChat&&location.pathname.replace(/\/$/,'')!==expectedChat)return 'away';
     return pending?.id===id && !pending.text && (!document.hidden||background()) && !composing && empty(current) && sameTurn();
   }
   function show(id,text,error){
@@ -330,28 +333,35 @@ module.exports = function install(owner,wakeName,initial) {
   }
   function recall(token,item){
     if(!lookup||token!==lookup.token||path!==location.href||closed||pending||prefs.mode==='off')return false;
-    if(item.waiting){lookup.waiting=true;return true}
-    lookup=null;
+    if(item.done){lookup.waiting=false;if(!candidate)clearNotice();return true}
+    if(item.waiting){
+      candidate=null;lookup.waiting=true;
+      if(current&&!running(current)&&empty(current)&&!composing&&!document.hidden)hint('预测中',65000,true);
+      return true;
+    }
+    lookup.waiting=false;clearNotice();
     candidate={...item,waitUntil:Date.now()+8000};
     resume();
     return true;
   }
+  const compact=s=>s.replace(/[\u200b\ufeff\s]+/g,'');
+  const norm=s=>s.replace(/[^\p{L}\p{N}]/gu,'');
   function resume(){
     if(!candidate||!current||path!==location.href)return;
-    if(candidate.waitUntil<=Date.now())return cancel();
+    if(candidate.waitUntil<=Date.now()){candidate=null;return}
     if(!visible(current)||running(current))return;
     const sources=[],rows=messages(current,true,sources);
     // 路由常在正文、模型按钮之前更新。短暂等待正确的内容，期间不显示、不发请求。
     const match=candidate.match;
     const valid=rows.length&&(match?
-      sources[0].replace(/[\u200b\ufeff]/g,'').replace(/\s+/g,' ').trim()===match.user&&
-      sources[1].replace(/[^\p{L}\p{N}]/gu,'').startsWith(match.prefix):
+      compact(sources[0])===compact(match.user)&&
+      (norm(rows[1].text).startsWith(match.prefix)||norm(sources[1]).startsWith(match.prefix)):
       turnKey(sources)===candidate.turn);
     if(!valid||JSON.stringify(model(current))!==candidate.model){
       wake(250);return;
     }
     pending={id:candidate.id,model:candidate.model,text:candidate.text,shown:candidate.shown,snapshot:JSON.stringify(rows)};
-    candidate=null;armed=false;due=submitted=0;
+    lookup=candidate=null;armed=false;due=submitted=0;
     lastAuto={key:pending.snapshot+pending.model,node:lastUser()};
     restore();
   }
@@ -406,7 +416,7 @@ module.exports = function install(owner,wakeName,initial) {
       // 新建对话可能从首页进入，第一条消息的发送按钮位于尚未挂载的页面。
       if(!armed&&background()&&!submitted){
         const user=lastUser();
-        if(user)track((user.querySelector('[data-quotable=true]')||user).textContent,Date.now()-15000,true);
+        if(user)track((user.querySelector('[data-quotable=true]')||user).textContent,Date.now(),true);
       }
       if(pending||due)cancel();
       armed=prefs.mode==='auto';submitted=0;return;

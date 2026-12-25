@@ -15,19 +15,28 @@ const chrome=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',
 async function hostTest({run,key,insert,move,focus,ghost,first,second}){
   const home=path.join(temp,'profile'),app=path.join(home,'Antigravity');
   const data=path.join(home,'.gemini','antigravity','plugin_data','agy-tab');
-  const logs=path.join(home,'.gemini','antigravity','brain',first.split('/').at(-1),'.system_generated','logs');
-  for(const dir of [app,data,logs])fs.mkdirSync(dir,{recursive:true});
+  const logsFor=url=>{
+    const dir=path.join(home,'.gemini','antigravity','brain',url.split('/').at(-1),'.system_generated','logs');
+    fs.mkdirSync(dir,{recursive:true});
+    return path.join(dir,'transcript.jsonl');
+  };
+  const third=first.replace(/a+$/,'cccccccccccc');
+  const log1=logsFor(first),log2=logsFor(second);
+  for(const dir of [app,data])fs.mkdirSync(dir,{recursive:true});
   fs.copyFileSync(path.join(temp,'DevToolsActivePort'),path.join(app,'DevToolsActivePort'));
   for(const f of ['host.js','local.js','runtime.js','cdp.js','background.js','cache.js','protect.py'])fs.copyFileSync(path.join(__dirname,f),path.join(home,f));
   fs.writeFileSync(path.join(data,'preferences.json'),JSON.stringify({prefs:{background:true,model:'Gemini Neon',policy:'low'}}));
   fs.writeFileSync(path.join(home,'predictor.py'),[
-    'import json,sys',
+    'import json,sys,time',
     'for line in sys.stdin:',
     '    r=json.loads(line)',
     '    assert r["selection"]=={"name":"Gemini Neon","level":"low"} and r["promptMode"]=="base"',
-    '    assert len(r["messages"])==2',
+    '    assert len(r["messages"])>=2',
+    '    last=r["messages"][-1]["text"]',
+    '    if "慢一点" in last: time.sleep(1.5)',
     '    with open("calls","a") as f: f.write("1")',
-    '    print(json.dumps({"suggestion":"下一步呢"}),flush=True)'
+    '    s=None if "无建议" in last else ("排完啦" if "排队二" in last else ("瞄完啦" if "瞄一眼" in last else ("续盯啦" if "重启续盯" in last else "下一步呢")))',
+    '    print(json.dumps({"suggestion":s}),flush=True)'
   ].join('\n'));
   const startHost=()=>spawn(process.execPath,['-e','if(require("node:os").homedir()!==process.cwd())process.exit(2);require("./host")'],
     {cwd:home,env:{...process.env,APPDATA:home,LOCALAPPDATA:home,USERPROFILE:home,HOME:home},windowsHide:true,stdio:'ignore'});
@@ -38,7 +47,7 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second}){
     if(child.exitCode===null)child.kill();
   }
   const waitFor=async(fn,reason)=>{
-    for(let i=0;i<100;i++){
+    for(let i=0;i<120;i++){
       if(await fn())return;
       assert.equal(child.exitCode,null,'测试宿主提前退出');
       await pause(80);
@@ -46,6 +55,7 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second}){
     assert.fail(reason);
   };
   const calls=()=>fs.existsSync(path.join(home,'calls'))?fs.readFileSync(path.join(home,'calls'),'utf8'):'';
+  const hint=()=>run('document.querySelector(".agt-hint")?.textContent||""');
   try{
     await waitFor(()=>run('!!window.__agyTab'),'测试宿主未挂载');
     await pause(150);
@@ -53,9 +63,22 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second}){
     await focus();await insert('刚刚发出的问题');await key('Enter','Enter');
     await run('document.querySelector("[contenteditable]").innerHTML="<br>";true');
     await move(second);
-    fs.writeFileSync(path.join(logs,'transcript.jsonl'),[
-      {step_index:2,type:'USER_INPUT',status:'DONE',source:'USER_EXPLICIT',content:'<USER_REQUEST>刚刚发出的问题</USER_REQUEST>',created_at:new Date().toISOString()},
-      {step_index:3,type:'PLANNER_RESPONSE',status:'DONE',source:'MODEL',content:'检查完成。'}
+    // 先写入后台任务进行中的过渡汇报，不应抢跑也不应删监控。
+    const startedAt=new Date().toISOString();
+    fs.writeFileSync(log1,[
+      {step_index:2,type:'USER_INPUT',status:'DONE',source:'USER_EXPLICIT',content:'<USER_REQUEST>刚刚发出的问题</USER_REQUEST>',created_at:startedAt},
+      {step_index:3,type:'GENERIC',status:'RUNNING',source:'MODEL',content:'Tool is running as a background task'},
+      {step_index:4,type:'PLANNER_RESPONSE',status:'DONE',source:'MODEL',content:'正在处理，马上就好'}
+    ].map(v=>JSON.stringify(v)).join('\n')+'\n');
+    await pause(2600);
+    assert.equal(calls(),'','过渡汇报不应触发后台预测');
+    // 后台任务完成唤醒并写出最终回复，此时恰好预测一次。
+    fs.writeFileSync(log1,[
+      {step_index:2,type:'USER_INPUT',status:'DONE',source:'USER_EXPLICIT',content:'<USER_REQUEST>刚刚发出的问题</USER_REQUEST>',created_at:startedAt},
+      {step_index:3,type:'GENERIC',status:'RUNNING',source:'MODEL',content:'Tool is running as a background task'},
+      {step_index:4,type:'PLANNER_RESPONSE',status:'DONE',source:'MODEL',content:'正在处理，马上就好'},
+      {step_index:5,type:'SYSTEM_MESSAGE',status:'DONE',source:'SYSTEM',content:'completed'},
+      {step_index:6,type:'PLANNER_RESPONSE',status:'DONE',source:'MODEL',content:'检查完成。'}
     ].map(v=>JSON.stringify(v)).join('\n')+'\n');
     await waitFor(()=>calls()==='1','切走后应恰好预测一次');
     assert.equal(await ghost(),'');
@@ -83,7 +106,75 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second}){
     await key('Escape','Escape');
     await move(second);await pause(120);await move(first);await pause(200);
     assert.equal(await ghost(),'');assert.equal(calls(),'1');
-    console.log('主对话 Claude，用 Gemini Neon 低在后台模拟预测，切回两次并重启，调用 1 次、展示计数 1 次，清空后不再出现');
+    // 场景：发消息切走后中途切回瞄一眼运行中进度再切走，完成后仍能正常命中并恢复。
+    await move(second);await pause(120);
+    const ask2At=new Date().toISOString();
+    await focus();await insert('中途瞄一眼测试');await key('Enter','Enter');
+    await run('document.querySelector("[contenteditable]").innerHTML="<br>";true');
+    await move(first);await pause(200);
+    await move(second);
+    await run('(()=>{document.querySelector("[data-testid=user-message-content]").textContent="中途瞄一眼测试";const b=document.createElement("button");b.dataset.testid="input-cancel-button";b.id="tmp-stop";document.querySelector("[data-testid=agent-input-box]").append(b);return true})()');
+    await pause(300);
+    await move(first);
+    await run('document.querySelector("#tmp-stop")?.remove();true');
+    fs.writeFileSync(log2,[
+      {step_index:1,type:'USER_INPUT',status:'DONE',source:'USER_EXPLICIT',content:'<USER_REQUEST>中途瞄一眼测试</USER_REQUEST>',created_at:ask2At},
+      {step_index:2,type:'PLANNER_RESPONSE',status:'DONE',source:'MODEL',content:'瞄一眼任务完成了。'}
+    ].map(v=>JSON.stringify(v)).join('\n')+'\n');
+    await waitFor(()=>calls()==='11','中途切回观察后仍应触发后台预测');
+    await move(second);
+    await run('document.querySelector("[data-testid=user-message-content]").textContent="中途瞄一眼测试";document.querySelector(".leading-relaxed p").textContent="瞄一眼任务完成了。";true');
+    await waitFor(async()=>await ghost()==='瞄完啦','中途观察后切回未恢复灰字');
+    await key('Escape','Escape');await pause(120);
+    // 场景：前台自动预测在队列等待期间切走，降级后台完成并入缓存；随后验证空建议清除等待提示。
+    await move(first);await pause(120);
+    await run('(()=>{document.querySelector("[data-testid=user-message-content]").textContent="排队一";document.querySelector(".leading-relaxed p").textContent="请慢一点返回";const b=document.createElement("button");b.dataset.testid="input-cancel-button";b.id="q1";document.querySelector("[data-testid=agent-input-box]").append(b);return true})()');
+    await pause(200);await run('document.querySelector("#q1")?.remove();true');
+    await waitFor(async()=>await hint()==='预测中','第一条未进入预测');
+    await move(second);await pause(150);
+    await run('(()=>{document.querySelector("[data-testid=user-message-content]").textContent="排队二";document.querySelector(".leading-relaxed p").textContent="排队二已完成";const b=document.createElement("button");b.dataset.testid="input-cancel-button";b.id="q2";document.querySelector("[data-testid=agent-input-box]").append(b);return true})()');
+    await pause(200);await run('document.querySelector("#q2")?.remove();true');
+    await waitFor(async()=>await hint()==='预测中','第二条未排队');
+    await move(third);
+    await waitFor(()=>calls()==='1111','排队中被切走的前台自动请求应降级完成');
+    await move(second);
+    await run('document.querySelector("[data-testid=user-message-content]").textContent="排队二";document.querySelector(".leading-relaxed p").textContent="排队二已完成";true');
+    await waitFor(async()=>await ghost()==='排完啦','排队降级后的建议切回未恢复');
+    await key('Escape','Escape');await pause(120);
+    // 后台返回无建议时，切回看到的“预测中”应自动清理，不残留。
+    await move(first);await pause(120);
+    const ask3At=new Date().toISOString();
+    await focus();await insert('无建议验证');await key('Enter','Enter');
+    await run('document.querySelector("[contenteditable]").innerHTML="<br>";true');
+    await move(third);await pause(180);
+    fs.writeFileSync(log1,[
+      {step_index:8,type:'USER_INPUT',status:'DONE',source:'USER_EXPLICIT',content:'<USER_REQUEST>无建议验证</USER_REQUEST>',created_at:ask3At},
+      {step_index:9,type:'PLANNER_RESPONSE',status:'DONE',source:'MODEL',content:'请慢一点并且无建议。'}
+    ].map(v=>JSON.stringify(v)).join('\n')+'\n');
+    await pause(1600);
+    await move(first);
+    await run('document.querySelector("[data-testid=user-message-content]").textContent="无建议验证";document.querySelector(".leading-relaxed p").textContent="请慢一点并且无建议。";true');
+    await waitFor(()=>calls()==='11111','无建议任务应完成调用');
+    await waitFor(async()=>await hint()==='','后台无建议结束后等待提示未清除');
+    assert.equal(await ghost(),'');
+    // 场景：发消息切走后在回复完成前重启宿主，新进程仍从加密缓存续盯并在回复完成后给出灰字。
+    await move(second);await pause(120);
+    const ask4At=new Date().toISOString();
+    await focus();await insert('重启前发出');await key('Enter','Enter');
+    await run('document.querySelector("[contenteditable]").innerHTML="<br>";true');
+    await move(third);await pause(550);
+    await stopHost();
+    child=startHost();
+    await waitFor(()=>run('!!window.__agyTab'),'重启后测试宿主未挂载');
+    fs.writeFileSync(log2,[
+      {step_index:4,type:'USER_INPUT',status:'DONE',source:'USER_EXPLICIT',content:'<USER_REQUEST>重启前发出</USER_REQUEST>',created_at:ask4At},
+      {step_index:5,type:'PLANNER_RESPONSE',status:'DONE',source:'MODEL',content:'重启续盯完成了。'}
+    ].map(v=>JSON.stringify(v)).join('\n')+'\n');
+    await waitFor(()=>calls()==='111111','宿主重启后应续盯并触发后台预测');
+    await move(second);
+    await run('document.querySelector("[data-testid=user-message-content]").textContent="重启前发出";document.querySelector(".leading-relaxed p").textContent="重启续盯完成了。";true');
+    await waitFor(async()=>await ghost()==='续盯啦','宿主重启续盯的结果切回后未恢复');
+    console.log('真实宿主通过过渡汇报跳过、中途瞄一眼、排队切走降级、无建议清提示、重启续盯与清空缓存检查');
   }finally{await stopHost()}
 }
 async function main(){
@@ -295,6 +386,52 @@ async function main(){
       assert.deepEqual(await poll(),{mounted:true,events:[{type:'shown',id:bg.id}]});
       assert.equal(await ghost(),'那你再测一次吧');
       await key('Escape','Escape');await poll();
+      await move(second);await poll();await move(first);await poll();assert.equal(await ghost(),'');
+      // 多行用户消息 + 代码块开头回复，后台进行中切回显示等待，完成后直接接回灰字。
+      await run('document.querySelector("[contenteditable]").innerHTML="<p>第一行</p><p>第二行</p>";true');
+      await focus();await key('Enter','Enter');
+      await run('document.querySelector("[contenteditable]").innerHTML="<br>";true');
+      await move(second);await poll();
+      fs.writeFileSync(path.join(folder,'transcript.jsonl'),[
+        {step_index:4,type:'USER_INPUT',status:'DONE',source:'USER_EXPLICIT',content:'<USER_REQUEST>\n第一行\n第二行\n</USER_REQUEST>',created_at:new Date().toISOString()},
+        {step_index:5,type:'PLANNER_RESPONSE',status:'DONE',source:'MODEL',content:'```js\nconst a=1;\n```\n修复完成了。'}
+      ].map(v=>JSON.stringify(v)).join('\n')+'\n');
+      const bg2=cache.background.next(cache.chat,Date.now()+2000);
+      assert.ok(bg2,'多行消息应被后台命中');
+      cache.begin(bg2);
+      await move(first);
+      await run('document.querySelector("[data-testid=user-message-content]").innerHTML="<p>第一行</p><p>第二行</p>";document.querySelector(".leading-relaxed").innerHTML="<pre>const a=1;</pre><p>修复完成了。</p>";true');
+      await poll();
+      assert.equal(await run('document.querySelector(".agt-hint")?.textContent||""'),'预测中');
+      assert.equal(await cache.deliver(bg2,'那我去验一下',true),'background');
+      assert.equal(await ghost(),'那我去验一下','多行消息与代码块开头回复切回后应恢复灰字');
+      await key('Escape','Escape');await poll();
+      await move(second);await poll();await move(first);await poll();assert.equal(await ghost(),'');
+      // 真实多段 DOM（前段 planner-response-text + 末段 leading-relaxed 含文件芯片、有序列表与图片）。
+      await run('document.querySelector("[contenteditable]").innerHTML="检查多段回复";true');
+      await focus();await key('Enter','Enter');
+      await run('document.querySelector("[contenteditable]").innerHTML="<br>";true');
+      await move(second);await poll();
+      fs.writeFileSync(path.join(folder,'transcript.jsonl'),[
+        {step_index:6,type:'USER_INPUT',status:'DONE',source:'USER_EXPLICIT',content:'<USER_REQUEST>检查多段回复</USER_REQUEST>',created_at:new Date().toISOString()},
+        {step_index:7,type:'PLANNER_RESPONSE',status:'DONE',source:'MODEL',content:'![图](a.png)\n> [!NOTE]\n1. 已修复 [host.js](file:///d:/host.js) 里的边界问题'}
+      ].map(v=>JSON.stringify(v)).join('\n')+'\n');
+      const bg3=cache.background.next(cache.chat,Date.now()+2000);
+      assert.ok(bg3,'多段回复日志应被后台命中');
+      cache.begin(bg3);
+      assert.equal(await cache.deliver(bg3,'好的我测测',true),'background');
+      await move(first);
+      await run(`document.querySelector("[data-testid=user-message-content]").textContent="检查多段回复";
+        document.querySelector("[data-testid=agent-response]").innerHTML=
+          '<div data-testid="planner-response-text"><div class="leading-relaxed select-text"><p>收到！我去改一下</p></div></div>'+
+          '<div class="leading-relaxed select-text"><p>正在运行，稍等</p></div>'+
+          '<div class="leading-relaxed select-text"><img alt="图"><ol><li>已修复 <button class="select-none inline-flex">host.js</button> 里的边界问题</li></ol><pre>code</pre><button>复制</button></div>';true`);
+      await poll();
+      assert.equal(await ghost(),'好的我测测','前段有 planner-response-text 时仍应取末段最终回复并恢复灰字');
+      const multiManual=await ask();
+      assert.equal(multiManual.messages.at(-1).text,'已修复 host.js 里的边界问题','前台也应取末段并保留文件芯片文本、过滤块级按钮');
+      await key('Escape','Escape');await poll();
+      await run('document.querySelector("[data-testid=agent-response]").innerHTML=\'<div class="leading-relaxed select-text"><p>还没实测</p><pre>过滤代码</pre></div>\';true');
       await move(second);await poll();await move(first);await poll();assert.equal(await ghost(),'');
       await run('Object.defineProperty(document,"hidden",{value:true,configurable:true});document.querySelector("[data-testid=agent-input-box]").append(stopButton);true');
       await poll();

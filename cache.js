@@ -14,12 +14,21 @@ function seal(input){
   });
 }
 
-// 整个插件共享 32 条。读取命中走内存，连续操作合并为一次异步加密写入。
+class TrackedMap extends Map {
+  constructor(onChange){super();this.onChange=onChange}
+  changed(){this.onChange?.()}
+  set(k,v){super.set(k,v);this.onChange?.();return this}
+  delete(k){if(!super.delete(k))return false;this.onChange?.();return true}
+  clear(){if(!this.size)return;super.clear();this.onChange?.()}
+}
+
+// 整个插件共享 32 条建议与最多 16 条后台待测跟踪。读取命中走内存，连续操作合并为一次异步加密写入。
 class SavedSuggestions extends Map {
   constructor(dir,local){
     super();
     this.file=path.join(dir,'suggestions.bin');
     this.local=local;
+    this.jobs=new TrackedMap(()=>this.changed());
     this.failed=false;this.generation=0;this.dirty=false;
     if(!fs.existsSync(this.file))return;
     try{
@@ -28,12 +37,24 @@ class SavedSuggestions extends Map {
       if(r.status!==0)throw new Error('无法读取缓存');
       const saved=JSON.parse(r.stdout);
       if(saved.version!==1||saved.profile!==this.profile()||local.prefs.mode==='off')return this.clear();
-      for(const [chat,item] of saved.entries.slice(-32)){
+      for(const [chat,item] of (saved.entries||[]).slice(-32)){
         if(!/^\/c\/[a-f0-9-]{36}$/i.test(chat)||typeof item?.id!=='string'||typeof item.text!=='string'||
            item.text.length>240||!item.text||typeof item.turn!=='string'||typeof item.model!=='string')continue;
         super.set(chat,item);
         if(item.statsName&&local.stats.has(item.statsName))
           local.events.set(item.id,{name:item.statsName,shown:!!item.shown});
+      }
+      if(local.prefs.mode==='auto'&&local.prefs.background&&Array.isArray(saved.jobs)){
+        const now=Date.now();
+        for(const [chat,job] of saved.jobs.slice(-16)){
+          if(!/^\/c\/[a-f0-9-]{36}$/i.test(chat)||typeof job?.user!=='string'||!/^[a-f0-9]{64}$/i.test(job.user)||
+             typeof job.selection?.name!=='string'||!job.selection.name||job.selection.name.length>80||
+             !Number.isFinite(job.at)||!Number.isFinite(job.until)||job.until<=now||job.until>now+3660000)continue;
+          Map.prototype.set.call(this.jobs,chat,{
+            user:job.user,selection:job.selection,at:job.at,observed:!!job.observed,
+            away:!!job.away,until:job.until,next:0,done:typeof job.done==='string'?job.done:null
+          });
+        }
       }
     }catch{this.failed=true}
   }
@@ -57,7 +78,7 @@ class SavedSuggestions extends Map {
     this.changed();return true;
   }
   clear(){
-    super.clear();this.generation++;this.dirty=false;
+    super.clear();Map.prototype.clear.call(this.jobs);this.generation++;this.dirty=false;
     clearTimeout(this.timer);
     try{fs.rmSync(this.file,{force:true});this.failed=false}catch{this.failed=true}
   }
@@ -65,13 +86,17 @@ class SavedSuggestions extends Map {
     clearTimeout(this.timer);
     if(this.writing)await this.writing;
     if(!this.dirty)return;
-    if(!this.size){this.clear();return}
+    const now=Date.now();
+    for(const [chat,job] of this.jobs)if(!Number.isFinite(job?.until)||job.until<=now)Map.prototype.delete.call(this.jobs,chat);
+    if(!this.size&&!this.jobs.size){this.clear();return}
     const generation=this.generation,tmp=this.file+'.tmp';
     this.dirty=false;
     this.writing=(async()=>{
       try{
         const entries=[...this].map(([chat,item])=>[chat,{...item,statsName:this.local.events.get(item.id)?.name}]);
-        const encrypted=await seal(JSON.stringify({version:1,profile:this.profile(),entries}));
+        const jobs=this.local.prefs.mode==='auto'&&this.local.prefs.background?
+          [...this.jobs].map(([chat,j])=>[chat,{user:j.user,selection:j.selection,at:j.at,observed:!!j.observed,away:!!j.away,until:j.until,done:j.done||null}]):[];
+        const encrypted=await seal(JSON.stringify({version:1,profile:this.profile(),entries,jobs}));
         if(generation!==this.generation)return;
         fs.writeFileSync(tmp,encrypted,{mode:0o600});
         fs.renameSync(tmp,this.file);

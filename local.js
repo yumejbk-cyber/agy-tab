@@ -133,8 +133,10 @@ class Suggestions {
     }
     for(const [chat,item] of this.items){
       if(item.id!==event.id)continue;
-      if(event.type==='forget')this.items.delete(chat);
-      else if(!item.shown){item.shown=true;this.items.changed?.()}
+      if(event.type==='forget'){
+        this.items.delete(chat);
+        if(item.background)this.background.jobs.delete(chat);
+      }else if(!item.shown){item.shown=true;this.items.changed?.()}
       break;
     }
   }
@@ -146,9 +148,9 @@ class Suggestions {
     }
     return item;
   }
-  async replay(){
+  async replay(clear=false){
     const {chat,visit}=this;
-    const item=chat&&visit&&(this.get(chat)||(this.inflight.has(chat)&&{waiting:true}));
+    const item=chat&&visit&&(this.get(chat)||(this.inflight.has(chat)&&{waiting:true})||(clear&&{done:true}));
     if(!item)return;
     let match;
     if(item.background){
@@ -163,7 +165,7 @@ class Suggestions {
   begin(req){
     if(!req.chat)return;
     this.items.delete(req.chat);
-    this.background.jobs.delete(req.chat);
+    if(!req.background)this.background.jobs.delete(req.chat);
     this.inflight.set(req.chat,req.id);
   }
   finish(req){
@@ -202,6 +204,8 @@ class Suggestions {
       this.save(req.chat,req,text,false);
       if(this.chat===req.chat)await this.replay();
       return 'background';
+    }else if(this.chat===req.chat&&ok!==true&&ok!=='cached'){
+      await this.replay(true);
     }
     return ok;
   }
@@ -210,16 +214,22 @@ class Suggestions {
 class Latest {
   constructor(run){ this.run=run;this.queued=null;this.busy=false;this.later=new Map() }
   async push(job){
-    if(job.req?.background){
-      const key=job.req.chat;
+    const stash=item=>{
+      const key=item.req.chat;
       this.later.get(key)?.discard();
-      this.later.set(key,job);
+      this.later.set(key,item);
       if(this.later.size>8){
         const [first,old]=this.later.entries().next().value;
         this.later.delete(first);old.discard();
       }
+    };
+    if(job.req?.background){
+      stash(job);
     }else{
-      if(this.queued)this.queued.discard();
+      if(this.queued){
+        if(this.queued.demote&&this.queued.req?.chat&&job.req?.chat&&this.queued.req.chat!==job.req.chat)stash(this.queued);
+        else this.queued.discard();
+      }
       this.queued=job;
     }
     if(this.busy)return;
@@ -227,7 +237,7 @@ class Latest {
     try{
       while(this.queued||this.later.size){
         const next=this.queued||this.later.values().next().value;this.queued=null;
-        if(next.req?.background)this.later.delete(next.req.chat);
+        if(next.req?.chat&&this.later.get(next.req.chat)===next)this.later.delete(next.req.chat);
         try{await this.run(next)}catch{next.discard()}
       }
     }finally{this.busy=false}

@@ -163,3 +163,132 @@ test('排队时前台优先，后台同一对话只保留最近一轮',async()=>
   const done=push(1);push(2,'A');push(3,'A');push(4,'B');push(5);release();await done;
   assert.deepEqual(calls,[1,5,3,4]);assert.deepEqual(skipped,[2]);
 });
+test('开启后台预测时，排队中被切走的前台自动请求降级入后台队列而不丢弃',async()=>{
+  let release;const delay=new Promise(r=>release=r),calls=[],skipped=[];
+  const q=new Latest(async j=>{calls.push(j.id);await delay});
+  const done=q.push({id:1,req:{chat:'/c/a',background:false},discard:()=>skipped.push(1)});
+  q.push({id:2,demote:true,req:{chat:'/c/b',background:false},discard:()=>skipped.push(2)});
+  q.push({id:3,demote:true,req:{chat:'/c/c',background:false},discard:()=>skipped.push(3)});
+  release();await done;
+  assert.deepEqual(calls,[1,3,2]);assert.deepEqual(skipped,[]);
+});
+test('后台跳过未回调的过渡汇报，多行消息、中途观察、超 512KB 日志与续写均可命中',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tab-bg-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const bg=new Background(dir),chat='/c/bbbb1111-2222-3333-4444-555566667777',at=Date.now();
+  const folder=path.join(dir,chat.slice(3),'.system_generated','logs');
+  fs.mkdirSync(folder,{recursive:true});
+  const file=path.join(folder,'transcript.jsonl');
+  const write=(rows,mtime)=>fs.writeFileSync(file,rows.map(x=>JSON.stringify(x)).join('\n')+'\n')||
+    (mtime&&fs.utimesSync(file,mtime/1000,mtime/1000));
+  const u={type:'USER_INPUT',step_index:2,source:'USER_EXPLICIT',status:'DONE',created_at:new Date(at).toISOString(),
+    content:'<USER_REQUEST>\n第一行\n第二行\n</USER_REQUEST>'};
+  const running={type:'GENERIC',step_index:3,source:'MODEL',status:'RUNNING',content:'Tool is running as a background task'};
+  const interim={type:'PLANNER_RESPONSE',step_index:4,source:'MODEL',status:'DONE',content:'正在渲染，马上就好'};
+  const wake={type:'SYSTEM_MESSAGE',step_index:5,source:'SYSTEM',status:'DONE',content:'done'};
+  const big={type:'GENERIC',step_index:6,source:'MODEL',status:'DONE',content:'x'.repeat(600*1024)};
+  const final1={type:'PLANNER_RESPONSE',step_index:7,source:'MODEL',status:'DONE',content:'```js\n1\n```\n真正完成了。'};
+  const final2={type:'PLANNER_RESPONSE',step_index:9,source:'MODEL',status:'DONE',content:'补充校验也完成了。'};
+  // 模拟 Lexical textContent 把两行粘连成无空格字符串
+  bg.track({chat,value:'第一行第二行',at,selection:{name:'Gemini Neon',level:'low'}},at);
+  // 中途切回瞄一眼（40 秒后 observed），不应覆盖原始 at 或跳过
+  bg.track({chat,value:'第一行第二行',at:at+40000,observed:true,selection:{name:'Gemini Neon',level:'low'}},at+40000);
+  assert.equal(bg.jobs.get(chat).at,at);
+  let now=at+50000;
+  write([u,running,interim],now-2000);
+  assert.equal(bg.next('/c/other',now),undefined);
+  assert.equal(bg.jobs.size,1,'过渡汇报应跳过并保留监控');
+  // 真正完成且单轮日志超过 512KB
+  write([u,running,interim,wake,big,final1],now);
+  now+=2000;
+  const req1=bg.next('/c/other',now);
+  assert.ok(req1,'超过 512KB 且含历史 RUNNING 行时应命中最终回复');
+  assert.equal(req1.messages[0].text,'第一行 第二行');
+  assert.equal(req1.messages[1].text,'真正完成了。');
+  assert.deepEqual(bg.match(chat,req1.turn),{user:'第一行第二行',prefix:'真正完成了'});
+  assert.equal(bg.next('/c/other',now+2000),undefined,'同一最终回复不重复触发');
+  // 同一轮后续再次唤醒输出新回复，仍可更新
+  write([u,running,interim,wake,final1,{...wake,step_index:8},final2],now+3000);
+  const req2=bg.next('/c/other',now+5000);
+  assert.ok(req2&&req2.turn!==req1.turn);
+  assert.equal(req2.messages[1].text,'补充校验也完成了。');
+  // 新建长耗时对话在提问 60 秒后才被 observed，回复落盘晚于观察时刻时仍应命中
+  const chat2='/c/cccc1111-2222-3333-4444-555566667777';
+  const f2=path.join(dir,chat2.slice(3),'.system_generated','logs','transcript.jsonl');
+  fs.mkdirSync(path.dirname(f2),{recursive:true});
+  const obsAt=at+60000;
+  bg.track({chat:chat2,value:'长任务问题',at:obsAt,observed:true,selection:{name:'Gemini Neon',level:'low'}},obsAt);
+  fs.writeFileSync(f2,[
+    {type:'USER_INPUT',step_index:0,source:'USER_EXPLICIT',status:'DONE',created_at:new Date(at).toISOString(),content:'<USER_REQUEST>长任务问题</USER_REQUEST>'},
+    {type:'PLANNER_RESPONSE',step_index:1,source:'MODEL',status:'DONE',content:'长任务修复完毕。'}
+  ].map(x=>JSON.stringify(x)).join('\n')+'\n');
+  fs.utimesSync(f2,(obsAt+5000)/1000,(obsAt+5000)/1000);
+  const req3=bg.next('/c/other',obsAt+8000);
+  assert.equal(req3?.chat,chat2);
+});
+test('后台匹配兼容有序列表、图片、HTML 注释、GFM Alert 与文件链接',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tab-md-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const bg=new Background(dir),chat='/c/dddd1111-2222-3333-4444-555566667777',at=Date.now();
+  const folder=path.join(dir,chat.slice(3),'.system_generated','logs');
+  fs.mkdirSync(folder,{recursive:true});
+  const file=path.join(folder,'transcript.jsonl');
+  bg.track({chat,value:'帮我检查一下',at,selection:{name:'Gemini Neon',level:'low'}},at);
+  fs.writeFileSync(file,[
+    {type:'USER_INPUT',step_index:0,source:'USER_EXPLICIT',status:'DONE',created_at:new Date(at).toISOString(),content:'<USER_REQUEST>帮我检查一下</USER_REQUEST>'},
+    {type:'PLANNER_RESPONSE',step_index:1,source:'MODEL',status:'DONE',content:'<!-- 注释 -->\n![示意图](demo.png)\n> [!NOTE]\n1. 检查 [host.js](file:///d:/host.js) 完成\n| a | b |\n|---|---|\n```js\n1\n```'}
+  ].map(x=>JSON.stringify(x)).join('\n')+'\n');
+  const req=bg.next('/c/other',at+4000);
+  assert.ok(req);
+  assert.equal(req.messages[1].text,'> [!NOTE] 1. 检查 host.js 完成');
+  assert.deepEqual(bg.match(chat,req.turn),{user:'帮我检查一下',prefix:'检查hostjs完成'});
+});
+test('后台空建议清理等待提示，forget 同步移除对应后台监控',async()=>{
+  const calls=[];
+  const bg=new Background();
+  const chat='/c/eeee1111-2222-3333-4444-555566667777',at=Date.now();
+  bg.track({chat,value:'你好',at,selection:{name:'Gemini Neon',level:'low'}},at);
+  const cache=new Suggestions((fn,...args)=>{calls.push(args);return true},bg);
+  cache.chat=chat;cache.visit='tok-1';
+  const req={id:'r1',chat,turn:'t1',trigger:'自动',background:true,selection:{name:'Gemini Neon',level:'low'}};
+  cache.begin(req);
+  assert.equal(bg.jobs.size,1,'后台 begin 保留监控以便后续续写更新');
+  assert.equal(await cache.deliver(req,null,true),false);
+  assert.equal(calls.at(-1)[2].done,true,'空建议应通知当前页清理等待提示');
+  cache.save(chat,req,'好的',true);
+  cache.update({type:'forget',id:'r1'},true);
+  assert.equal(cache.items.size,0);
+  assert.equal(bg.jobs.size,0,'丢弃后台建议后应同步清理监控');
+});
+test('后台待测任务加密持久化，重启后无缝续盯，清空与改设置同步清除',async t=>{
+  const l=make(t),dir=path.dirname(l.file);
+  l.update({type:'settings',key:'background',value:true});
+  const saved=new SavedSuggestions(dir,l),bg=new Background(dir,saved.jobs);
+  const chat='/c/ffff1111-2222-3333-4444-555566667777',at=Date.now();
+  const folder=path.join(dir,chat.slice(3),'.system_generated','logs');
+  fs.mkdirSync(folder,{recursive:true});
+  const file=path.join(folder,'transcript.jsonl');
+  bg.track({chat,value:'重启前发出的隐私提问',at,selection:{name:'Gemini Neon',level:'low'}},at);
+  assert.equal(bg.next(new Set(['/c/other']),at+500),undefined);
+  await saved.flush();
+  assert.ok(fs.existsSync(saved.file));
+  const raw=fs.readFileSync(saved.file);
+  assert.ok(!raw.includes('重启前发出的隐私提问')&&!raw.includes(chat),'磁盘文件不得含明文问题或会话路径');
+  // 模拟进程重启，仅从磁盘恢复 jobs
+  const l2=new Local(dir),saved2=new SavedSuggestions(dir,l2),bg2=new Background(dir,saved2.jobs);
+  assert.equal(saved2.jobs.size,1);
+  assert.equal(saved2.jobs.get(chat).away,true);
+  fs.writeFileSync(file,[
+    {type:'USER_INPUT',step_index:0,source:'USER_EXPLICIT',status:'DONE',created_at:new Date(at).toISOString(),content:'<USER_REQUEST>重启前发出的隐私提问</USER_REQUEST>'},
+    {type:'PLANNER_RESPONSE',step_index:1,source:'MODEL',status:'DONE',content:'重启后回复完成了。'}
+  ].map(x=>JSON.stringify(x)).join('\n')+'\n');
+  const req=bg2.next(new Set(['/c/other']),at+4000);
+  assert.equal(req?.chat,chat,'重启后应能继续命中后台回复');
+  assert.equal(req?.messages[1].text,'重启后回复完成了。');
+  // 超过一小时过期的任务重启后自动忽略
+  t.mock.method(Date,'now',()=>at+3700000);
+  assert.equal(new SavedSuggestions(dir,l2).jobs.size,0);
+  saved2.clear();
+  assert.equal(saved2.jobs.size,0);
+  assert.ok(!fs.existsSync(saved2.file));
+});
