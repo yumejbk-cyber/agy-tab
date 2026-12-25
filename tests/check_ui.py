@@ -1,7 +1,7 @@
 """用独立 Chrome 临时目录模拟宿主，不连接真实模型。"""
 from pathlib import Path
 import tempfile, subprocess
-runtime=Path(__file__).with_name('runtime.js').read_text(encoding='utf8')
+runtime=(Path(__file__).resolve().parent.parent/'src'/'runtime.js').read_text(encoding='utf8')
 html="""<!doctype html><meta charset=utf-8>
 <div data-testid=conversation-view>
 <div data-testid=user-message><div data-testid=user-message-content>先看看吧~</div></div>

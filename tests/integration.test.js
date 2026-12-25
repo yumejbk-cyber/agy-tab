@@ -3,9 +3,10 @@
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
 const {setTimeout:pause}=require('node:timers/promises');
-const {connect,inWorkbench}=require('./cdp');
-const {Suggestions}=require('./local');
-const install=require('./runtime');
+const {connect,inWorkbench}=require('../src/cdp');
+const {Suggestions}=require('../src/local');
+const install=require('../src/runtime');
+const ROOT=path.resolve(__dirname,'..');
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'tab-lab-'));
 const chrome=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',
   ['--headless','--disable-gpu','--no-first-run','--disable-background-networking','--remote-debugging-port=0',
@@ -22,11 +23,12 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second}){
   };
   const third=first.replace(/a+$/,'cccccccccccc');
   const log1=logsFor(first),log2=logsFor(second);
-  for(const dir of [app,data])fs.mkdirSync(dir,{recursive:true});
+  const homeSrc=path.join(home,'src');
+  for(const dir of [app,data,homeSrc])fs.mkdirSync(dir,{recursive:true});
   fs.copyFileSync(path.join(temp,'DevToolsActivePort'),path.join(app,'DevToolsActivePort'));
-  for(const f of ['host.js','local.js','runtime.js','cdp.js','background.js','cache.js','protect.py'])fs.copyFileSync(path.join(__dirname,f),path.join(home,f));
+  for(const f of ['host.js','local.js','runtime.js','cdp.js','background.js','cache.js','protect.py'])fs.copyFileSync(path.join(ROOT,'src',f),path.join(homeSrc,f));
   fs.writeFileSync(path.join(data,'preferences.json'),JSON.stringify({prefs:{background:true,model:'Gemini Neon',policy:'low'}}));
-  fs.writeFileSync(path.join(home,'predictor.py'),[
+  fs.writeFileSync(path.join(homeSrc,'predictor.py'),[
     'import json,sys,time',
     'for line in sys.stdin:',
     '    r=json.loads(line)',
@@ -38,7 +40,7 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second}){
     '    s=None if "无建议" in last else ("排完啦" if "排队二" in last else ("瞄完啦" if "瞄一眼" in last else ("续盯啦" if "重启续盯" in last else "下一步呢")))',
     '    print(json.dumps({"suggestion":s}),flush=True)'
   ].join('\n'));
-  const startHost=()=>spawn(process.execPath,['-e','if(require("node:os").homedir()!==process.cwd())process.exit(2);require("./host")'],
+  const startHost=()=>spawn(process.execPath,['-e','if(require("node:os").homedir()!==process.cwd())process.exit(2);require("./src/host")'],
     {cwd:home,env:{...process.env,APPDATA:home,LOCALAPPDATA:home,USERPROFILE:home,HOME:home},windowsHide:true,stdio:'ignore'});
   let child=startHost();
   async function stopHost(){
@@ -457,9 +459,10 @@ async function main(){
       await hostTest({run,key,insert,move,focus,ghost,first,second});
       console.log('通过同窗切换、首页返回、草稿保留、过期响应隔离、自动预测和工作台边界检查');
     }finally{server.close()}
-    if(fs.existsSync(path.join(__dirname,'demo.html'))){
+    const demoFile=path.join(ROOT,'docs','demo.html');
+    if(fs.existsSync(demoFile)){
       await c.call('Emulation.setDeviceMetricsOverride',{width:1040,height:585,deviceScaleFactor:2,mobile:false});
-      await c.call('Page.navigate',{url:require('node:url').pathToFileURL(path.join(__dirname,'demo.html')).href});
+      await c.call('Page.navigate',{url:require('node:url').pathToFileURL(demoFile).href});
       await pause(1450);
       assert.equal(await run("document.querySelector('.agt-preview')?.firstChild.data"),'那你先测一下呀，别光猜~');
       await insert('那你');

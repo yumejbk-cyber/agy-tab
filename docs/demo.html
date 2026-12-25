@@ -16,7 +16,7 @@ small,footer,.tools,.tip{font-size:13px;color:var(--muted)}.bubble{margin-left:a
 .tools{justify-content:space-between;margin:0 8px}button{font:inherit;cursor:pointer;color:inherit;background:none;border:0;padding:3px}button:hover{color:var(--accent)}footer{justify-content:space-between;margin:18px 2px}.tip{min-height:28px;justify-content:flex-end;margin:0 4px 8px}kbd{font:inherit;border-radius:5px;border:1px solid var(--line);padding:1px 5px}button.reset{color:var(--accent)}img{width:32px}
 </style>
 <main data-testid="conversation-view">
-<header><img src="logo.svg" alt=""><h1>下一句</h1><small>离线演示 · 预设文案 · 不调用模型</small></header>
+<header><img src="../assets/logo.svg" alt=""><h1>下一句</h1><small>离线演示 · 预设文案 · 不调用模型</small></header>
 <div data-testid="user-message"><div data-testid="user-message-content" class="bubble">你先看看这个预览为啥这么卡，别动代码哈~</div></div>
 <div data-testid="agent-response" class="answer"><strong>助手</strong><div data-testid="planner-response-text"><p>我猜每次输入都会重绘整张图。目前还没实测，代码也没改。</p></div></div>
 <div class="tip" id="tip">试着输入「那你」，再按 Tab</div>
@@ -27,7 +27,7 @@ small,footer,.tools,.tip{font-size:13px;color:var(--muted)}.bubble{margin-left:a
 <footer><span><kbd>Tab</kbd> 采纳　<kbd>Esc</kbd> 取消　删空恢复</span><button class="reset" id="reset">重新演示 ↻</button></footer>
 </main>
 <script>const module={};</script>
-<script src="runtime.js"></script>
+<script src="../src/runtime.js"></script>
 <script>
 const editor=document.querySelector('[contenteditable]'),tip=document.querySelector('#tip'),placeholder=document.querySelector('.pointer-events-none');
 module.exports('demo');

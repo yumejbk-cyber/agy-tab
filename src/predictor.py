@@ -11,7 +11,8 @@ import threading
 import time
 from contextlib import contextmanager
 
-ROOT = pathlib.Path(__file__).resolve().parent
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+PROMPTS = ROOT / "prompts"
 NAME = "tab-predict"
 MODEL = "claude-sonnet-5-5"
 # 发布包使用自编写的提示词，开发者可选择仅本地使用的覆盖文件。
@@ -20,11 +21,11 @@ def prompt_for(mode="base"):
     """每轮按固定文件名选取基础提示词，保留本机覆盖文件。"""
     if mode not in ("base", "tuned"):
         raise ValueError("未知提示词模式")
-    path = override if override.is_file() else ROOT / "prompt.txt"
+    path = override if override.is_file() else PROMPTS / "prompt.txt"
     base = path.read_text(encoding="utf-8-sig")
     if mode == "base":
         return base
-    extra = (ROOT / "adjustments.txt").read_text(encoding="utf-8-sig")
+    extra = (PROMPTS / "adjustments.txt").read_text(encoding="utf-8-sig")
     return base.rstrip() + "\n\n" + extra
 
 
@@ -158,7 +159,7 @@ class Client:
 def worker():
     with tempfile.TemporaryDirectory(prefix="agy-tab-") as d:
         log = pathlib.Path(d) / "acp.log"
-        shutil.copytree(ROOT / "worker/.agents", pathlib.Path(d) / ".agents")
+        shutil.copytree(PROMPTS / "worker/.agents", pathlib.Path(d) / ".agents")
         proc = subprocess.Popen([shutil.which("agy"), "acp", "--agent", NAME,
             "--gemini-dir", str(pathlib.Path.home() / ".gemini"), "--disable-telemetry", "--include-default-customizations=false",
             "--cli_log_file", str(log)], cwd=d, stdin=subprocess.PIPE,

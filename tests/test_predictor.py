@@ -1,17 +1,22 @@
 """离线验证预测原型，无需启动 agy。"""
 import json
+import sys
 import unittest
 from unittest.mock import patch
 import tempfile
 from pathlib import Path
+
+SRC = Path(__file__).resolve().parent.parent / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
 import predictor as p
 
 
 class Tests(unittest.TestCase):
     def test_prompt_modes(self):
         with tempfile.TemporaryDirectory() as d, patch.object(p, "override", Path(d)/"local.txt"):
-            default = (p.ROOT/"prompt.txt").read_text("utf8")
-            extra = (p.ROOT/"adjustments.txt").read_text("utf8")
+            default = (p.PROMPTS/"prompt.txt").read_text("utf8")
+            extra = (p.PROMPTS/"adjustments.txt").read_text("utf8")
             self.assertIn("参考用户自己的原话", extra)
             self.assertEqual(p.prompt_for("base"), default)
             self.assertEqual(p.prompt_for(), default)

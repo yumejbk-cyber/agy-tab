@@ -8,13 +8,13 @@
 
 ```powershell
 agy plugin validate . --strict
-node --test local.test.js
-python -B -m unittest -q
-python -B check_ui.py
-node integration.test.js
+node --test tests/local.test.js
+python -B -m unittest discover -s tests -q
+python -B tests/check_ui.py
+node tests/integration.test.js
 ```
 
-双击 demo.html，等待预设灰字，输入「那你」，检查是否只补后半句。输入「那我们」隐藏，删空恢复，按 Esc 丢弃，点「重新演示」可再来。离线页面不调用模型，设置不持久化。
+双击 `docs/demo.html`，等待预设灰字，输入「那你」，检查是否只补后半句。输入「那我们」隐藏，删空恢复，按 Esc 丢弃，点「重新演示」可再来。离线页面不调用模型，设置不持久化。
 
 设置里切换原句版和调整版，检查旧候选立即消失、来源正确、模型未变。安装版重启后保留模式。离线演示使用固定文本，切换模式不会生成新文案。
 
@@ -26,7 +26,7 @@ node integration.test.js
 
 ## 真实模型检查
 
-0.8.2 已补测后台过渡汇报不抢跑、中途切回观察不覆坏时间、多行输入与有序列表/图片/文件芯片/多段回复 DOM 对齐、排队切走降级入后台、空建议清理等待提示、跨重启续盯待测任务，以及 `start.ps1` 脱离父终端独立无窗启动。0.8.1 已补测 Gemini Neon 低强度返回完整 JSON 代码块时的解析。只接受单个 JSON 对象，外部解释或多条结果仍会拒绝。启动时最多额外等 0.5 秒确认日志，不重发预测请求。
+0.8.2 已补测后台过渡汇报不抢跑、中途切回观察不覆坏时间、多行输入与有序列表/图片/文件芯片/多段回复 DOM 对齐、排队切走降级入后台、空建议清理等待提示、跨重启续盯待测任务，以及 `scripts/start.ps1` 脱离父终端独立无窗启动。0.8.1 已补测 Gemini Neon 低强度返回完整 JSON 代码块时的解析。只接受单个 JSON 对象，外部解释或多条结果仍会拒绝。启动时最多额外等 0.5 秒确认日志，不重发预测请求。
 
 只在有可用额度时运行。先用一轮，避免循环测试。真实请求会消耗所选模型的额度。
 1. 检查 `agy --version` 和 `agy models`，确认 Windows 桌面端工作台的本机调试连接可发现。在输入框按 Alt + . 确认自动模式、跟随模型、启用前缀，语气库保持关闭。

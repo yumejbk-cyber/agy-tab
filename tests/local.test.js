@@ -1,9 +1,9 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
-const {Local,Latest,Suggestions,filter,forModel}=require('./local');
-const {Background}=require('./background');
-const {SavedSuggestions}=require('./cache');
+const {Local,Latest,Suggestions,filter,forModel}=require('../src/local');
+const {Background}=require('../src/background');
+const {SavedSuggestions}=require('../src/cache');
 function make(t){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tab-unit-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));

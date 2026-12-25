@@ -4,11 +4,14 @@ import hashlib
 import json
 import zipfile
 
-ROOT = Path(__file__).resolve().parent
-FILES = """plugin.json logo.svg mcp_config.json mcp-host.js cdp.js host.js local.js runtime.js background.js cache.js protect.py
-predictor.py prompt.txt adjustments.txt worker/.agents/agents/tab-predict.md start.ps1 stop.ps1
-check_ui.py test_predictor.py local.test.js integration.test.js demo.html
-README.md TESTING.md docs/demo.png docs/dark.png docs/light.png""".split()
+ROOT = Path(__file__).resolve().parent.parent
+FILES = """plugin.json mcp_config.json README.md
+assets/logo.svg
+src/mcp-host.js src/cdp.js src/host.js src/local.js src/runtime.js src/background.js src/cache.js src/protect.py src/predictor.py
+prompts/prompt.txt prompts/adjustments.txt prompts/worker/.agents/agents/tab-predict.md
+scripts/start.ps1 scripts/stop.ps1
+tests/check_ui.py tests/test_predictor.py tests/local.test.js tests/integration.test.js
+docs/demo.html docs/TESTING.md docs/demo.png docs/dark.png docs/light.png""".split()
 
 
 def build():

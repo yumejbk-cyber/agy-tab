@@ -8,7 +8,7 @@
 
 [下载 Windows 插件 ZIP](https://github.com/yumejbk-cyber/agy-tab/releases/download/v0.8.2/agy-tab-0.8.2.zip) · [版本记录](https://github.com/yumejbk-cyber/agy-tab/releases)
 
-下载后可直接用浏览器打开 [离线演示](demo.html)。页面使用同一份输入框交互代码和预设文案，不联网、不调用模型、不访问真实会话。截图为演示场景，统计页使用虚构数据。
+下载后可直接用浏览器打开 [离线演示](docs/demo.html)。页面使用同一份输入框交互代码和预设文案，不联网、不调用模型、不访问真实会话。截图为演示场景，统计页使用虚构数据。
 
 <details>
 <summary>查看深色设置和浅色统计</summary>
@@ -26,7 +26,7 @@
 | 原句版（新装默认） | 直接使用基础提示词 |
 | 调整版 | 在同一底稿后加上两条规则，参考用户原话模仿语气，保留任务限制和授权范围 |
 
-两档共用对话裁剪、JSON 格式、无工具运行环境和语气库设置。公开包的底稿为自编中文 `prompt.txt`。如果插件根目录已有自备的 `codex-5.3.txt`，两档都优先使用这份本机底稿，面板会显示来源。原句版指所选底稿的原文，不代表 OpenAI 当前在线提示词。公开包不附带第三方原文。
+两档共用对话裁剪、JSON 格式、无工具运行环境和语气库设置。公开包的底稿为自编中文 `prompts/prompt.txt`。如果插件根目录已有自备的 `codex-5.3.txt`，两档都优先使用这份本机底稿，面板会显示来源。原句版指所选底稿的原文，不代表 OpenAI 当前在线提示词。公开包不附带第三方原文。
 
 ## 开始使用
 
@@ -42,7 +42,7 @@ agy plugin install .
 agy plugin enable agy-tab
 ```
 
-也可以将包含 `plugin.json` 的文件夹作为 `~/.gemini/config/plugins/agy-tab` 安装，必须保留隐藏目录 `worker/.agents/agents/`。启动入口使用不提供任何工具的 MCP 进程。当工作台已有本地调试连接时，在插件目录执行 `node host.js` 可前台启动，或使用 `start.ps1` 隐藏启动。
+也可以将包含 `plugin.json` 的文件夹作为 `~/.gemini/config/plugins/agy-tab` 安装，必须保留隐藏目录 `prompts/worker/.agents/agents/`。启动入口使用不提供任何工具的 MCP 进程。当工作台已有本地调试连接时，在插件目录执行 `node src/host.js` 可前台启动，或使用 `scripts/start.ps1` 隐藏启动。
 
 ## 交互
 
@@ -83,16 +83,19 @@ agy plugin enable agy-tab
 
 ## 更新、停用与排查
 
-更新前在原插件目录运行 `node host.js --stop`，等待状态变为已停止，备份原目录，再安装新包并执行 `start.ps1`。停止标记会保留，手动启动可解除。彻底停用时再执行 `agy plugin disable agy-tab`。卸载前可在面板里分别清空样本和统计。卸载插件不会清除 CLI 会话。
+更新前在原插件目录运行 `node src/host.js --stop`（或 `scripts/stop.ps1`），等待状态变为已停止，备份原目录，再安装新包并执行 `scripts/start.ps1`。停止标记会保留，手动启动可解除。彻底停用时再执行 `agy plugin disable agy-tab`。卸载前可在面板里分别清空样本和统计。卸载插件不会清除 CLI 会话。
 
-状态长期停在「等待 Antigravity」时检查本地调试连接。「已挂载」只代表找到输入框。用一段无敏感内容的完整对话在空输入框按 Alt + / 测试，查看是否出现提示。遇到问题先检查当前模型、权限、额度与桌面端版本。详见 [测试清单](TESTING.md)。
+状态长期停在「等待 Antigravity」时检查本地调试连接。「已挂载」只代表找到输入框。用一段无敏感内容的完整对话在空输入框按 Alt + / 测试，查看是否出现提示。遇到问题先检查当前模型、权限、额度与桌面端版本。详见 [测试清单](docs/TESTING.md)。
 
 ## 从源码打包
 
-仓库根目录运行 `python -B package_plugin.py`，输出在 `dist/`。脚本只打包清单中的文件，包含隐藏 Agent 定义、示例与测试。发布前对 ZIP 执行 `agy plugin validate <文件路径> --strict` 并核对 SHA-256。若本机存在自备的 `codex-5.3.txt`，它会优先于 `prompt.txt` 加载，打包工具会忽略此本地覆盖文件。
+仓库根目录运行 `python -B scripts/package_plugin.py`，输出在 `dist/`。脚本只打包清单中的文件，包含隐藏 Agent 定义、示例与测试。发布前对 ZIP 执行 `agy plugin validate <文件路径> --strict` 并核对 SHA-256。若本机存在自备的 `codex-5.3.txt`，它会优先于 `prompts/prompt.txt` 加载，打包工具会忽略此本地覆盖文件。
 
 ## 实现与来源
 
-`runtime.js` 负责工作台内的输入事件、灰字和设置面板。`host.js` 负责发现工作台、排队与后端生命周期。`local.js` 管理本地样本和统计。`predictor.py` 通过 ACP 运行独立精简 Agent。发布版的中文预测指令在 `prompt.txt`，增补规则在 `adjustments.txt`，无工具限制在 `worker/.agents/agents/tab-predict.md`。
+- `src/`：`runtime.js` 负责工作台内的输入事件、灰字和设置面板；`host.js` 与 `mcp-host.js` 负责发现工作台、排队与后端生命周期；`local.js`、`background.js`、`cache.js`、`cdp.js` 分别管理设置统计、后台日志、DPAPI 缓存与调试连接；`predictor.py` 与 `protect.py` 负责独立 ACP 预测与加密。
+- `prompts/`：发布版中文预测指令在 `prompt.txt`，增补规则在 `adjustments.txt`，无工具隔离 Agent 定义在 `worker/.agents/agents/tab-predict.md`。
+- `scripts/`：启停脚本（`start.ps1` / `stop.ps1`）与打包脚本（`package_plugin.py`）。
+- `tests/` / `docs/` / `assets/`：自动化测试、测试清单、离线演示与图标资源。
 
 交互灵感来自 [Codex Composer predictions](https://help.openai.com/en/articles/20001601-composer-predictions) 和 [B 站视频演示](https://www.bilibili.com/video/BV1YrSHztE3w/)。相关机制见 [Antigravity 自定义 Agent 文档](https://antigravity.google/docs/subagents/) 和 [ACP 文档](https://antigravity.google/docs/ide/extensions/acp/)。

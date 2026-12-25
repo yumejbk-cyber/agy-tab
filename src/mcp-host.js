@@ -3,7 +3,7 @@
 const path = require('node:path');
 const readline = require('node:readline');
 const { spawn } = require('node:child_process');
-const pkg = require('./plugin.json');
+const pkg = require('../plugin.json');
 
 const INJECT_SCRIPT = path.join(__dirname, 'host.js');
 

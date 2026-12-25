@@ -7,12 +7,13 @@ const install=require('./runtime');
 const {Local,Latest,Suggestions,forModel}=require('./local');
 const {Background}=require('./background');
 const {SavedSuggestions}=require('./cache');
+const ROOT=path.resolve(__dirname,'..');
 const dir=path.join(os.homedir(),'.gemini','antigravity','plugin_data','agy-tab');
 fs.mkdirSync(dir,{recursive:true});
 const local=new Local(dir),limits=new Map();
 const background=()=>local.prefs.background&&local.prefs.mode==='auto';
 function snapshot(){
-  return {...local.public(),cacheError:saved.failed,customPrompt:fs.existsSync(path.join(__dirname,'codex-5.3.txt'))};
+  return {...local.public(),cacheError:saved.failed,customPrompt:fs.existsSync(path.join(ROOT,'codex-5.3.txt'))};
 }
 let idle;
 const lock=path.join(dir,'running'),state=path.join(dir,'status.json');
@@ -47,7 +48,7 @@ function fail(proc){
 }
 function start(){
   const proc=spawn('python',['-B','-u',path.join(__dirname,'predictor.py'),'--live'],
-    {cwd:__dirname,windowsHide:true,stdio:['pipe','pipe','ignore'],env:{...process.env,PYTHONUTF8:'1'}});
+    {cwd:ROOT,windowsHide:true,stdio:['pipe','pipe','ignore'],env:{...process.env,PYTHONUTF8:'1'}});
   child=proc;
   let data='';
   proc.stdout.setEncoding('utf8');
