@@ -67,6 +67,10 @@ def context(messages, examples=()):
 
 
 def parse(text):
+    # 部分模型会用 Markdown 包住完整的 JSON。只接受单一外框，仍严格校验内部结构。
+    lines = text.strip().splitlines()
+    if len(lines) >= 3 and lines[0].strip().lower() in ("```json", "```") and lines[-1].strip() == "```":
+        text = "\n".join(lines[1:-1])
     obj = json.loads(text)
     if not isinstance(obj, dict) or set(obj) != {"suggestion"}:
         raise ValueError("预测格式错误")
@@ -77,9 +81,19 @@ def parse(text):
 
 
 def check_log(log):
-    data = log.read_text(encoding="utf8", errors="replace")
-    if "falling back to default" in data.lower() or "Advertising available models" not in data:
-        raise RuntimeError("检测到回退或无法核实 ACP 会话日志，停止请求")
+    # 新进程初始化时日志可能稍后才落盘。只等待本地日志，不重发任何模型请求。
+    for delay in (0, .05, .15, .30):
+        if delay:
+            time.sleep(delay)
+        try:
+            data = log.read_text(encoding="utf8", errors="replace")
+        except FileNotFoundError:
+            continue
+        if "falling back to default" in data.lower():
+            raise RuntimeError("检测到 ACP 回退，停止请求")
+        if "Advertising available models" in data:
+            return
+    raise RuntimeError("无法核实 ACP 会话日志，停止请求")
 
 
 class QuotaError(RuntimeError):

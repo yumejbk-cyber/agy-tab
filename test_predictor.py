@@ -69,6 +69,29 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.parse(json.dumps({"suggestion": s}))
 
+    def test_wrapped_reply(self):
+        self.assertEqual(p.parse('```json\n{"suggestion": "把草稿发给我看看。"}\n```'), "把草稿发给我看看。")
+        self.assertIsNone(p.parse('  ```\r\n{"suggestion": null}\r\n``` '))
+        block = '```JSON\n{"suggestion": "晚安喵~"}\n```'
+        for text in (block+"解释", block+"\n"+block, "说明\n"+block, block[:-3], block.replace('JSON','python'),
+                     block.replace('"}', '","extra":1}')):
+            with self.assertRaises(ValueError):
+                p.parse(text)
+
+    @patch("predictor.time.sleep")
+    def test_delayed_log(self, sleep):
+        from unittest.mock import Mock
+        log = Mock()
+        log.read_text.side_effect = [FileNotFoundError(), "", "Advertising available models"]
+        p.check_log(log)
+        self.assertEqual(sleep.call_count, 2)
+        log.read_text.side_effect = ["Falling back to default Advertising available models"]
+        with self.assertRaises(RuntimeError):
+            p.check_log(log)
+        log.read_text.side_effect = [""] * 4
+        with self.assertRaises(RuntimeError):
+            p.check_log(log)
+
     def test_mock(self):
         class Fake:
             def call(self, method, **kw):

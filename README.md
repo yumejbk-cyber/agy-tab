@@ -6,7 +6,7 @@
 
 ![输入前缀后只补剩余部分](docs/demo.png)
 
-[下载 Windows 插件 ZIP](https://github.com/yumejbk-cyber/agy-tab/releases/download/v0.8.0/agy-tab-0.8.0.zip) · [版本记录](https://github.com/yumejbk-cyber/agy-tab/releases)
+[下载 Windows 插件 ZIP](https://github.com/yumejbk-cyber/agy-tab/releases/download/v0.8.1/agy-tab-0.8.1.zip) · [版本记录](https://github.com/yumejbk-cyber/agy-tab/releases)
 
 下载后可直接用浏览器打开 [离线演示](demo.html)。页面使用同一份输入框交互代码和预设文案，不联网、不调用模型、不访问真实会话。截图为演示场景，统计页使用虚构数据。
 
