@@ -97,6 +97,47 @@ test('文件线索得到的建议不写缓存和历史',async()=>{
   assert.equal(cache.lastFor(req.chat),null);
   assert.equal(cache.inflight.size,0);
 });
+test('Plus 只记两条有依据的灰字，跨窗口按会话和展示编号确认，改写不误当原样采纳',()=>{
+  const chat='/c/11111111-2222-3333-4444-555566667777',other='/c/11111111-2222-3333-4444-555566668888';
+  const shared=new Map(),a=new Suggestions(async()=>true,undefined,new Map(),shared),
+    b=new Suggestions(async()=>true,undefined,new Map(),shared);
+  const save=(id,turn,text,shown=true)=>a.save(chat,{id,turn,selection:{}},text,shown);
+  save('d1','t1','不显示就不记',false);
+  a.update({type:'direct',id:'d1',chat});
+  assert.equal(b.lastFor(chat),null);
+  a.update({type:'shown',id:'d1'});
+  a.update({type:'direct',id:'d1',chat:other});
+  assert.equal(b.traceFor(chat),null);
+  a.update({type:'forget',id:'d1'});
+  a.update({type:'edited',id:'d1',chat});
+  assert.equal(b.traceFor(chat).kind,'edited');
+  assert.equal(b.traceFor(other),null);
+  save('d2','t2','灰字的第二句');
+  a.update({type:'direct',id:'d1',chat});
+  assert.deepEqual(b.traceFor(chat),{kind:undefined,older:{text:'不显示就不记',kind:'edited'}});
+  save('d3','t2','同轮手动重新生成');
+  assert.equal(b.traceFor(chat).older.kind,'edited');
+  a.update({type:'overlap',id:'d3',chat});
+  save('d4','t3','新的一句');
+  assert.deepEqual(b.traceFor(chat).older,{text:'同轮手动重新生成',kind:'overlap'});
+  assert.ok(!JSON.stringify([...shared]).includes('不显示就不记'));
+  save('d5','t4','继续后退场');
+  assert.equal(b.traceFor(chat),null);
+  b.clear();
+  assert.equal(a.lastFor(chat),null);
+});
+test('Plus 不以重复文字推断采纳，不把转述和改写收进长期目标',()=>{
+  const mem=new GoalMemory(),chat='/c/11111111-2222-3333-4444-555566667777';
+  const draft='这是刚才展示过的台词',older='这是上上次展示过的灰字';
+  const manual={role:'user',text:draft,origin:'typed'};
+  const edited={role:'user',text:'这是改过的台词',origin:'edited',assisted:true};
+  const rows=[manual,edited,{role:'user',text:'引号里是'+draft},{role:'assistant',text:'行'}];
+  mem.before({chat,messages:rows,pastUsers:['想做个视频','它刚说'+older]},draft,{older:{text:older,kind:'overlap'}});
+  assert.equal(manual.origin,'typed');
+  assert.equal(manual.assisted,undefined);
+  const next={chat,messages:[{role:'user',text:'现在剪开头'}],pastUsers:[edited.text]};
+  assert.deepEqual(mem.before(next),['想做个视频']);
+});
 test('默认使用原句增强版，保留已选的原句版和调整版，忽略未知选项',t=>{
   const l=make(t);
   assert.equal(l.public().prefs.promptMode,'enhanced');

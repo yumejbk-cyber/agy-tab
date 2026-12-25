@@ -34,16 +34,27 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second,c}){
     '    r=json.loads(line)',
     '    assert r["selection"]=={"name":"Gemini Neon","level":"low"} and r["promptMode"] in ("enhanced","natural","plus")',
     '    if r.get("review"): assert r["promptMode"]=="plus" and r["review"]=="第3页图示不连贯" and not r.get("prevSuggestion")',
-    '    if r["promptMode"]!="plus": assert "pastUsers" not in r',
+    '    if r["promptMode"]!="plus": assert "pastUsers" not in r and "draftTrace" not in r',
     '    assert len(r["messages"])>=2',
     '    last=r["messages"][-1]["text"]',
     '    if last=="检查早期原话":',
     '        assert r["promptMode"]=="plus" and len(r["messages"])==20',
     '        assert r["pastUsers"]==["旧问题0","旧问题1"]',
-    '    if last=="缓存已清空": assert "pastUsers" not in r',
+    '    if last=="缓存已清空": assert "pastUsers" not in r and "draftTrace" not in r',
+    '    if last.startswith("来源验证"):',
+    '        m=r["messages"][-2]',
+    '        k=last.split()[-1]',
+    '        assert m["origin"]==k, m',
+    '        d=r.get("draftTrace",{})',
+    '        if k=="typed":',
+    '            assert "kind" not in d and not m.get("assisted") and d["older"]["kind"]=="overlap"',
+    '        else: assert d["kind"]==k and m["assisted"]',
+    '        if k=="edited": assert d["older"]=={"kind":"direct","text":"下一步呢"}',
+    '        if k=="overlap": assert d["older"]["kind"]=="edited"',
     '    if "慢一点" in last: time.sleep(1.5)',
     '    with open("calls","a") as f: f.write("1")',
     '    s=None if "无建议" in last else ("排完啦" if "排队二" in last else ("瞄完啦" if "瞄一眼" in last else ("续盯啦" if "重启续盯" in last else "下一步呢")))',
+    '    if last.startswith("来源验证"): s="候选草稿的原文为"+k',
     '    print(json.dumps({"suggestion":s}),flush=True)'
   ].join('\n'));
   const startHost=()=>spawn(process.execPath,['-e','if(require("node:os").homedir()!==process.cwd())process.exit(2);require("./src/host")'],
@@ -256,6 +267,28 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second,c}){
     await waitFor(async()=>await ghost()==='下一步呢','清空缓存后仍传入已移出页面的用户原话');
     assert.equal(calls().length,10);
     console.log('Plus 回看旧用户原话、清空与单次请求测试通过');
+    // 真实浏览器发送事件经渲染层、宿主到隔离预测器，验证来源不会被相同文字混淆。
+    const submitPlus=async(kind,count)=>{
+      await key('Enter','Enter');
+      await run(`(()=>{
+        const e=document.querySelector('[contenteditable]');
+        const text=e.innerText.trim();e.innerHTML='<br>';
+        const tail=[...document.querySelectorAll('[data-testid=agent-response]')].at(-1);
+        const node=document.querySelector('[data-testid=user-message]').cloneNode(true);
+        node.querySelector('[data-testid=user-message-content]').textContent=text;
+        const answer=tail.cloneNode(true);
+        answer.querySelector('.leading-relaxed').textContent='来源验证 '+${JSON.stringify(kind)};
+        tail.after(node,answer);return true;
+      })()`);
+      await waitFor(async()=>await ghost()==='候选草稿的原文为'+kind,'Plus 来源未传给隔离预测器 '+kind);
+      assert.equal(calls().length,count);
+    };
+    await focus();await key('Tab','Tab');await submitPlus('direct',11);
+    await focus();await key('Tab','Tab');await insert('我再补充几个字');await submitPlus('edited',12);
+    await focus();await insert('我引用刚才的「候选草稿的原文为edited」');await submitPlus('overlap',13);
+    await focus();await insert('候选草稿的原文为overlap');await submitPlus('typed',14);
+    assert.ok(!JSON.stringify(await run('window.__agyTab.diag()')).includes('候选草稿'));
+    console.log('Plus 原样补全、改写、含原文、同文手输和两轮记忆通过，每轮一次请求');
     console.log('真实宿主通过过渡汇报跳过、中途瞄一眼、排队切走降级、无建议清提示、重启续盯与清空缓存检查');
   }finally{await stopHost()}
 }

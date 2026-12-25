@@ -64,7 +64,7 @@ function start(){
   proc.on('exit',()=>fail(proc));
   return proc;
 }
-function predict(messages,selection,prevSuggestion=null,review=null,pastUsers=null){
+function predict(messages,selection,prevSuggestion=null,review=null,pastUsers=null,draftTrace=null){
   clearTimeout(idle);
   const proc=child||start();
   report('预测中',{model:selection.name,promptMode:local.prefs.promptMode,level:selection.level,usage:null,seconds:null,
@@ -81,6 +81,7 @@ function predict(messages,selection,prevSuggestion=null,review=null,pastUsers=nu
     };
     const payload={messages,selection,promptMode:local.prefs.promptMode,examples:local.examples(messages)};
     if(pastUsers?.length)payload.pastUsers=pastUsers;
+    if(draftTrace)payload.draftTrace=draftTrace;
     if(prevSuggestion)payload.prevSuggestion=prevSuggestion;
     if(review)payload.review=review;
     proc.stdin.write(JSON.stringify(payload)+'\n');
@@ -122,8 +123,10 @@ async function runJob({page,req}){
   if(req.review&&(trigger!=='手动'||req.background||local.prefs.promptMode!=='plus'||
       typeof req.review!=='string'||req.review.length>480))return deliver(page,id,null,'审阅已过期');
   const previous=page.cache.lastFor(req.chat);
-  const pastUsers=local.prefs.promptMode==='plus'?goals.before(req,previous):null;
-  const result=await predict(messages,actual,req.review?null:previous,req.review,pastUsers);
+  const plus=local.prefs.promptMode==='plus';
+  const trace=plus?page.cache.traceFor(req.chat):null;
+  const pastUsers=plus?goals.before(req,previous,trace):null;
+  const result=await predict(messages,actual,req.review?null:previous,req.review,pastUsers,req.review?null:trace);
   if(!result||result.error){
     const count=(limit?.count||0)+1;
     const quota=result?.error==='quota';
@@ -206,7 +209,7 @@ async function poll(page){
     if(r?.events?.length){
       const before=local.rev;
       for(const e of r.events){
-        if(['forget','watch','unwatch'].includes(e.type))continue;
+        if(['forget','watch','unwatch','overlap'].includes(e.type))continue;
         if(e.type==='pickDeck'){pickDeck(page,e.token);continue}
         if(e.type==='clearCache'||e.type==='clearSamples'||(e.type==='settings'&&e.key!=='prefix')){
           goals.clear();

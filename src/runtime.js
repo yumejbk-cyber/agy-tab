@@ -117,6 +117,7 @@ module.exports = function install(owner,wakeName,initial) {
   }
   const ro=new ResizeObserver(place);
   const bodies=new WeakMap();
+  const clipText=text=>text.length>900?text.slice(0,420)+'…'+text.slice(-470):text;
   function messages(e,brief=false,sources,pastUsers) {
     const v=e.closest(view);
     const all=[...v.querySelectorAll('[data-testid=user-message],[data-testid=agent-response]')];
@@ -139,7 +140,7 @@ module.exports = function install(owner,wakeName,initial) {
       clone.querySelectorAll('pre,[data-testid*=code-block],table').forEach(x=>x.remove());
       const raw=clone.textContent.replace(/\s+/g,' ').trim();
       if(!raw)return;
-      const text=raw.length>900?raw.slice(0,420)+'…'+raw.slice(-470):raw;
+      const text=clipText(raw);
       const item={source,text,key:key||raw};
       bodies.set(body,item);
       return item;
@@ -149,14 +150,19 @@ module.exports = function install(owner,wakeName,initial) {
       const older=all.slice(0,-20).filter(n=>n.dataset.testid==='user-message');
       for(const n of older.length>48?[...older.slice(0,8),...older.slice(-40)]:older){
         const text=read(n)?.text;
-        if(text&&!assisted.has(text))pastUsers.push(text);
+        if(text&&!assisted.has(text)&&!sourceFor(n,text)?.assisted)pastUsers.push(text);
       }
     }
     for(const n of nodes){
       const user=n.dataset.testid==='user-message',item=read(n);
       if(!item?.text){if(n===nodes.at(-1))return [];continue}
       if(sources)sources.push(item.key);
-      rows.push({role:user?'user':'assistant',text:item.text,...(user&&assisted.has(item.text)?{assisted:true}:{})});
+      const row={role:user?'user':'assistant',text:item.text};
+      const origin=!brief&&user&&prefs.promptMode==='plus'?sourceFor(n,item.text):null;
+      if(origin?.kind)row.origin=origin.kind;
+      if(origin?.assisted||(user&&assisted.has(item.text)&&prefs.promptMode!=='plus'))row.assisted=true;
+      if(!brief&&user&&prefs.promptMode==='plus'&&assisted.has(item.text))row.excludeGoal=true;
+      rows.push(row);
     }
     return rows.at(-1)?.role==='assistant' && rows.some(x=>x.role==='user') ? rows : [];
   }
@@ -180,6 +186,17 @@ module.exports = function install(owner,wakeName,initial) {
   let data=initial||{count:0,stats:[],rev:0},outbox=[],waker,wakeDue,closed=false;
   let accepted, sent, hand=false, dirty=false, lastAuto, panel, section='prefs';
   const assisted=new Set(),session=crypto.randomUUID();
+  // 只认发送后新出现且内容一致的节点。相同文字可能在另一轮被手打或粘贴。
+  let origins=new WeakMap(),shownDraft=null;
+  function resetOrigins(){
+    origins=new WeakMap();shownDraft=null;
+    if(sent)sent.draft=null;
+  }
+  function sourceFor(node,text){
+    const body=node.querySelector('[data-testid=user-message-content]');
+    const record=body&&origins.get(body);
+    return record?.text===text?record:null;
+  }
   // 页面只通知宿主有变化，消息与设置一律经工作台校验后读取。
   function wake(ms=30){
     if(closed||!wakeName||typeof window[wakeName]!=='function')return;
@@ -191,11 +208,12 @@ module.exports = function install(owner,wakeName,initial) {
   function sync(next){
     if(next.rev<data.rev)return;
     const reset=next.cacheRev!==data.cacheRev;
-    data=next;
     const change=reset||prefs.mode!==next.prefs.mode||prefs.policy!==next.prefs.policy||prefs.learn!==next.prefs.learn||
       prefs.model!==(next.prefs.model||'follow')||
       !!prefs.background!==!!next.prefs.background||
       prefs.promptMode!==(next.prefs.promptMode||'enhanced');
+    if(change||next.count<data.count)resetOrigins();
+    data=next;
     prefs={model:'follow',promptMode:'enhanced',...next.prefs};
     if(change){cancel(false,reset?'cacheRev':'sync');submitted=0;resetDeck()}
     if(!prefs.learn||prefs.mode==='off'){hand=false;if(sent)sent.learn=false}
@@ -221,8 +239,13 @@ module.exports = function install(owner,wakeName,initial) {
     const el=node.querySelector('[data-quotable=true]')||node;
     const raw=el.innerText.trim().replace(/\s+/g,' ');
     if(!raw||raw!==sent.value)return;
+    const plus=prefs.promptMode==='plus';
+    const draft=plus&&sent.draft;
+    // 仅描述原文重合，不通过称呼或话题猜测是否在扮演。短口头禅容易偶合。
+    const embedded=draft&&draft.text.length>=8&&raw!==draft.text&&raw.includes(draft.text);
+    let kind=embedded?'overlap':sent.typed?'typed':null;
     if(sent.accepted){
-      assisted.add(raw);
+      if(!plus)assisted.add(raw);
       const {id,text,added}=sent.accepted;
       const direct=raw===text;
       // 只把仍保留补全内容的发送算作修改采纳，删掉重写不计。
@@ -239,11 +262,18 @@ module.exports = function install(owner,wakeName,initial) {
       }
       const retained=lengths[out.length];
       if(direct||retained>=Math.min(rest.length,Math.max(2,Math.ceil(rest.length/2)))){
-        emit({type:direct?'direct':'edited',id,saved:direct?rest.length:retained});
+        kind=direct?'direct':'edited';
+        emit({type:kind,id,saved:direct?rest.length:retained,...(plus?{chat:chat()}:{})});
       }
-    }else if(sent.learn && prefs.learn && !assisted.has(raw)){
+    }else if(embedded){
+      emit({type:'overlap',id:draft.id,chat:chat()});
+    }else if(sent.learn && prefs.learn && !assisted.has(raw)&&raw!==draft?.text){
       emit({type:'sample',text:raw,topic:sent.topic});
     }
+    if(plus&&(kind||sent.accepted)){
+      origins.set(node,{text:clipText(raw),kind,assisted:!!sent.accepted||!!embedded});
+    }
+    shownDraft=null;
     sent=null;accepted=null;hand=dirty=false;
   }
   function mark(){
@@ -253,7 +283,7 @@ module.exports = function install(owner,wakeName,initial) {
     const topic=rows.at(-1)?.text||'';
     const learn=prefs.learn && hand && !dirty && !accepted && !current.querySelector('img,[contenteditable=false]') &&
       !/[\r\n]/.test(current.innerText.trim()) && value.length<=48;
-    sent={value,before:lastUser(),accepted,learn,until:Date.now()+30000,
+    sent={value,before:lastUser(),accepted,learn,draft:shownDraft,typed:hand&&!dirty&&!accepted,until:Date.now()+30000,
       topic:['开玩笑','玩梗','吐槽','还嘴','逗一下','哈哈','笑死','斗嘴','错误','失败','报错','建议','方案','选择','验证','测试','确认','完成','成功'].find(x=>topic.includes(x))||''};
     cancel(false,'send');previous=JSON.stringify(rows.slice(-2));submitted=Date.now()+90000;
     track(value,Date.now());
@@ -340,6 +370,7 @@ module.exports = function install(owner,wakeName,initial) {
     ghost.append(key);
     wrap.setAttribute('data-agy-tab-wrap','');
     wrap.append(ghost);place();
+    if(ghost&&prefs.promptMode==='plus'&&!pending.review)shownDraft={id:pending.id,text:pending.text};
     if(ghost&&!pending.shown){
       pending.shown=true;ghost.classList.add('agt-enter');
       emit({type:'shown',id:pending.id});
@@ -357,7 +388,8 @@ module.exports = function install(owner,wakeName,initial) {
       const r=document.createRange();r.selectNodeContents(current);r.collapse(false);
       const sel=getSelection();sel.removeAllRanges();sel.addRange(r);
     }
-    accepted=record;dirty=true;assisted.add(record.text);
+    accepted=record;dirty=true;
+    if(prefs.promptMode!=='plus')assisted.add(record.text);
     cancel(false,'accept');
     const ok=document.execCommand('insertText',false,added);
     if(!ok)accepted=null;
@@ -430,6 +462,7 @@ module.exports = function install(owner,wakeName,initial) {
   });
   function clearTurn(){
     assisted.clear();
+    resetOrigins();
     previous='';submitted=0;lastAuto=sent=accepted=null;hand=dirty=false;closePanel();
   }
   function bindEditor(){
@@ -533,6 +566,7 @@ module.exports = function install(owner,wakeName,initial) {
     manual=false;submitted=0;retries=0;
     hint('预测中',65000,true);
     const review=approved?.text;
+    if(review){pending.review=true;shownDraft=null}
     approved=null;
     return {id:pending.id,messages:rows,selection,trigger,turn:turnKey(sources),
       ...(pastUsers?.length?{pastUsers}:{}),...(review?{review}:{})};
@@ -807,7 +841,7 @@ module.exports = function install(owner,wakeName,initial) {
       const choices=models[value];
       if(choices&&!choices.includes(prefs.policy))prefs.policy=choices[0]||'follow';
     }
-    if(key!=='prefix'){cancel(false,'change:'+key);submitted=0;resetDeck()}
+    if(key!=='prefix'){cancel(false,'change:'+key);submitted=0;resetDeck();resetOrigins()}
     if(key==='learn'||value==='off'){hand=false;if(sent)sent.learn=false}
     if(key==='prefix')restore();
     emit({type:'settings',key,value});refresh();
@@ -815,7 +849,7 @@ module.exports = function install(owner,wakeName,initial) {
   function clearButton(type,b=root.querySelector('footer button')){
     b.onclick=()=>{
       if(b.dataset.confirm==='yes'){
-        if(type==='clearSamples'||type==='clearCache')cancel(false,type);
+        if(type==='clearSamples'||type==='clearCache'){cancel(false,type);resetOrigins()}
         emit({type});b.disabled=true;b.textContent='已清空';
       }else{
         const old=b.textContent;b.textContent='确认清空？';b.dataset.confirm='yes';

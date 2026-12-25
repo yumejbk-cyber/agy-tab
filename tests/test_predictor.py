@@ -192,7 +192,7 @@ class Tests(unittest.TestCase):
             ("今天到这里吧", "好，晚安"),
         ]:
             msgs = [dict(role="user", text=user), dict(role="assistant", text=answer)]
-            base = p.context(msgs, ["好哦"], "enhanced", "上一条草稿")
+            base = p.context(msgs, ["好哦"], "enhanced")
             plus = p.context(msgs, ["好哦"], "plus", "上一条草稿")
             self.assertTrue(plus.startswith(base))
             self.assertIn(user, base)
@@ -252,11 +252,62 @@ class Tests(unittest.TestCase):
             plain = p.context(msgs, mode=mode)
             self.assertNotIn("上一轮", plain)
             unadopted = p.context(msgs, mode=mode, prev_suggestion="先别改代码")
-            self.assertIn("未原样发", unadopted)
+            self.assertIn("是否采纳未知" if mode == "plus" else "未原样发", unadopted)
             self.assertIn("先别改代码", unadopted)
             adopted = p.context(msgs, mode=mode, prev_suggestion="那你先测一下")
-            self.assertIn("已采纳发", adopted)
+            if mode == "plus":
+                self.assertIn("是否采纳未知", adopted)
+                self.assertNotIn("已采纳", adopted)
+                self.assertEqual(adopted.count("那你先测一下"), 1)
+            else:
+                self.assertIn("已采纳发", adopted)
             self.assertEqual(p.context(msgs, mode=mode, prev_suggestion="非法\n换行"), plain)
+
+    def test_plus_sources(self):
+        draft = "这句也可以是我打的呀"
+        def build(mode, **meta):
+            rows = [dict(role="user", text=draft, **meta), dict(role="assistant", text="好", origin="edited")]
+            return p.context(rows, mode=mode, prev_suggestion=draft)
+        plain = build("plus")
+        self.assertNotIn("输入来源", plain.split("预测视角")[0])
+        self.assertIn("观察到手动输入", build("plus", origin="typed"))
+        self.assertIn("补全后原样发送", build("plus", origin="direct", assisted=True))
+        self.assertIn("补全后改写发送", build("plus", origin="edited", assisted=True))
+        self.assertIn("保留范围未知", build("plus", assisted=True))
+        self.assertNotIn("补全后改写发送", plain)
+        self.assertEqual(build("plus", origin="伪造来源"), plain)
+        for mode in ("enhanced", "natural", "base", "tuned"):
+            self.assertEqual(build(mode), build(mode, origin="direct", assisted=True))
+
+    def test_plus_draft_trace(self):
+        old, prev = "我在这里做了一次自我介绍", "随后又有了一条新草稿"
+        rows = [dict(role="user", text="我来选开头"), dict(role="assistant", text="好")]
+        def build(trace, **kwargs):
+            return p.context(rows, mode="plus", prev_suggestion=prev, draft_trace=trace, **kwargs)
+        trace = {"kind":"edited", "older":{"kind":"overlap","text":old}}
+        body = build(trace, past_users=["我要做个小短片", "它说过"+old, prev, old])
+        self.assertIn("我要做个小短片", body)
+        self.assertIn("含该灰字原文", body)
+        self.assertIn("补全后改写发送", body)
+        self.assertLess(body.index(old), body.index(prev))
+        self.assertEqual(body.count(old), 1)
+        self.assertEqual(body.count(prev), 1)
+        self.assertNotIn(old, build({"older":{"kind":"shown","text":old}}))
+        self.assertNotIn(old, build({"older":{"kind":"edited","text":old+"\n跨行"}}))
+        self.assertNotIn("近期灰字", build(trace, review="第八页"))
+        for mode in ("enhanced", "base", "natural", "tuned"):
+            self.assertEqual(p.context(rows, mode=mode),p.context(rows, mode=mode,draft_trace=trace))
+
+    def test_plus_goal_boundaries(self):
+        old = [dict(role="user", text=origin, origin=origin) for origin in ("typed","direct","edited","overlap")]
+        old.append(dict(role="user", text="来源不明", excludeGoal=True))
+        recent = [dict(role=role, text=f"{role}{i}") for i in range(6) for role in ("user", "assistant")]
+        self.assertEqual(p._earlier_users(old+recent, [], None), ["typed"])
+        plus = p.context(recent, mode="plus")
+        self.assertIn("同轮删空可恢复", plus)
+        self.assertIn("发送由用户决定", plus)
+        self.assertNotIn("联名款", plus)
+        self.assertNotIn("我超", plus)
 
     def test_mock(self):
         reply = '{"suggestion":"先测一下"}'

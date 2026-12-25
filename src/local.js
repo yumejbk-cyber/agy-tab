@@ -25,7 +25,7 @@ function category(s){
 function selectStyle(samples,rows,topic){
   const key=s=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
   const seen=new Set(rows.map(m=>key(m.text)));
-  const recent=rows.filter(m=>m.role==='user'&&!m.assisted&&filter(m.text)).slice(-5);
+  const recent=rows.filter(m=>m.role==='user'&&!m.assisted&&!m.excludeGoal&&filter(m.text)).slice(-5);
   const sizes=recent.map(m=>m.text.length).sort((a,b)=>a-b);
   const size=sizes[Math.floor(sizes.length/2)];
   const candidates=[];
@@ -137,7 +137,7 @@ class Local {
 class GoalMemory {
   constructor(){this.chats=new Map()}
   clear(){this.chats.clear()}
-  before({chat,messages,pastUsers=[]},previous){
+  before({chat,messages,pastUsers=[]},previous,trace){
     const identified=validChat(chat);
     const saved=identified?this.chats.get(chat):null;
     const current=messages.filter(m=>m.role==='user');
@@ -146,12 +146,14 @@ class GoalMemory {
     // 切回对话时页面的采纳标记可能已丢失，记住本进程确认过的采纳稿，避免再当原话收录。
     const assisted=new Set(saved?.assisted);
     const mark=text=>createHash('sha256').update(text).digest('hex');
-    for(const m of current)if(m.assisted||m.text===previous){
+    const drafts=[previous,trace?.older?.text].filter(Boolean);
+    const matches=text=>drafts.some(s=>text===s||s.length>=8&&text.includes(s));
+    for(const m of current)if(m.assisted||m.excludeGoal||matches(m.text)){
       assisted.add(mark(m.text));
       if(assisted.size>48)assisted.delete(assisted.values().next().value);
     }
     const add=text=>{
-      if(!text||text===previous||text.length>900||assisted.has(mark(text))||
+      if(!text||matches(text)||text.length>900||assisted.has(mark(text))||
          /https?:\/\/|[a-z]:[\\/]|@\S+\.|密码|密钥|验证码|身份证|银行卡|password|api[_ -]?key|bearer\s|[\w-]{32,}/i.test(text))return;
       history.delete(text);
       history.add(text);
@@ -159,7 +161,8 @@ class GoalMemory {
     for(const text of pastUsers)add(text);
     for(const m of current){
       history.delete(m.text);
-      if(assisted.has(mark(m.text)))m.assisted=true;
+      // 重合只用于排除学习。相同文字不能证明本轮按过 Tab。
+      if(assisted.has(mark(m.text)))m.excludeGoal=true;
       else add(m.text);
     }
     const all=[...history];
@@ -169,36 +172,51 @@ class GoalMemory {
       this.chats.set(chat,{rows:kept,assisted});
       if(this.chats.size>32)this.chats.delete(this.chats.keys().next().value);
     }
-    return kept.filter(s=>!present.has(s)&&s!==previous);
+    return kept.filter(s=>!present.has(s)&&!matches(s)&&!assisted.has(mark(s)));
   }
 }
 
-// 窗口分别管理待处理请求，只共享已完成的建议与各对话上一轮已展示预测（仅内存）。
+// 窗口分别管理待处理请求，共享已完成的建议和按会话隔离的近期灰字（仅内存）。
 class Suggestions {
   constructor(invoke,background=new Background(),items=new Map(),history=new Map()){
     this.items=items;this.invoke=invoke;this.background=background;this.history=history;
     this.inflight=new Map();this.chat=null;this.visit=null;
-    for(const [chat,item] of items)if(item?.shown&&item?.text)this.remember(chat,item.text);
+    for(const [chat,item] of items)if(item?.shown&&item?.text)this.remember(chat,item);
   }
   clear(){this.items.clear();this.inflight.clear();this.background.jobs.clear();this.history.clear()}
-  remember(chat,text){
+  remember(chat,{id,turn,text}){
     if(!chat||typeof text!=='string'||!text||text.length>240)return;
+    const prior=this.history.get(chat);
+    if(prior&&prior.id===id)return;
+    // 同一轮改预测不推进轮次。仅有发送或原文重合证据的旧稿可以再保留一轮。
+    const older=prior?.turn===turn?prior?.older:prior?.kind?{kind:prior.kind,text:prior.text}:null;
     this.history.delete(chat);
-    this.history.set(chat,text);
+    this.history.set(chat,{id,turn,text,older});
     if(this.history.size>32)this.history.delete(this.history.keys().next().value);
   }
   lastFor(chat){
-    return (chat&&this.history.get(chat))||null;
+    return this.history.get(chat)?.text||null;
+  }
+  traceFor(chat){
+    const last=this.history.get(chat);
+    if(!last||!validChat(chat)||(!last.kind&&!last.older))return null;
+    return {kind:last.kind,older:last.older};
   }
   save(chat,req,text,shown){
     if(!chat||!text||!req.turn)return;
     this.items.delete(chat);
     this.items.set(chat,{id:req.id,turn:req.turn,model:JSON.stringify(req.selection),background:!!req.background,
       text,shown});
-    if(shown)this.remember(chat,text);
+    if(shown)this.remember(chat,{id:req.id,turn:req.turn,text});
     if(this.items.size>32)this.items.delete(this.items.keys().next().value);
   }
   update(event,enabled){
+    if(['direct','edited','overlap'].includes(event.type)){
+      // 采纳后候选已撤掉。只关联本进程见过的那条展示编号，绝不按消息文本猜测。
+      const last=validChat(event.chat)&&this.history.get(event.chat);
+      if(last&&last.id===event.id&&!last.kind)last.kind=event.type;
+      return;
+    }
     if(event.type==='watch'||event.type==='unwatch'){
       if(event.observed&&this.inflight.has(event.chat))return;
       if(enabled&&event.type==='watch')this.background.track(event);
@@ -217,7 +235,7 @@ class Suggestions {
       if(event.type==='forget'){
         this.items.delete(chat);
         if(item.background)this.background.jobs.delete(chat);
-      }else if(!item.shown){item.shown=true;this.remember(chat,item.text);this.items.changed?.()}
+      }else if(!item.shown){item.shown=true;this.remember(chat,item);this.items.changed?.()}
       break;
     }
   }
