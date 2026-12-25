@@ -89,18 +89,23 @@ module.exports = function install(owner,wakeName,initial) {
       ghost.remove();ghost=null;
     }
   }
-  function cancel(){
+  let lookup, candidate, visit=0;
+  function cancel(leaving=false){
+    // 切页和编辑器卸载只撤掉当前显示。主动丢弃、采纳及新一轮则同步撤销旧记录。
+    const item=pending||candidate;
+    if(!leaving&&item)emit({type:'forget',id:item.id});
+    lookup=candidate=null;
     manual=false;retries=0;armed=false;due=0;pending=null;conceal();
   }
   function size(){
     if(!ghost) return;
     const wrap=ghost.parentElement;
-    if(!wrap || !visible(current)) return cancel();
+    if(!wrap || !visible(current)) return conceal();
     wrap.style.setProperty('--agt-height', (ghost.offsetTop + ghost.offsetHeight + 8)+'px');
   }
   const ro=new ResizeObserver(place);
   const bodies=new WeakMap();
-  function messages(e,brief=false) {
+  function messages(e,brief=false,sources) {
     const v=e.closest(view);
     const nodes=[...v.querySelectorAll('[data-testid=user-message],[data-testid=agent-response]')].slice(brief?-2:-20);
     const rows=[];
@@ -111,6 +116,7 @@ module.exports = function install(owner,wakeName,initial) {
         [...n.querySelectorAll('.leading-relaxed.select-text')].filter(visible).at(-1);
       if(!body) {if(n===nodes.at(-1))return []; continue}
       const source=body.textContent;
+      if(sources)sources.push(source);
       const cached=bodies.get(body);
       if(cached?.source===source){
         rows.push({role:user?'user':'assistant',text:cached.text,...(user&&assisted.has(cached.text)?{assisted:true}:{})});
@@ -127,7 +133,22 @@ module.exports = function install(owner,wakeName,initial) {
     }
     return rows.at(-1)?.role==='assistant' && rows.some(x=>x.role==='user') ? rows : [];
   }
-  let prefs={mode:'auto',promptMode:'tuned',policy:'follow',prefix:true,learn:false,...initial?.prefs};
+  // 仅在生成和恢复时比较完整的末轮正文，避免长回复中段、代码块被裁掉后看起来相同。
+  // 不将原文放入缓存。此处只用于检测界面内容变化。
+  function turnKey(sources){
+    return sources.map(s=>{
+      let a=0,b=0;
+      for(let i=0;i<s.length;i++){
+        const c=s.charCodeAt(i);
+        a=(Math.imul(a,31)+c)|0;
+        b=Math.imul(b^c,16777619);
+      }
+      return [s.length,a,b].join('.');
+    }).join('/');
+  }
+  let prefs={mode:'auto',promptMode:'base',policy:'follow',prefix:true,learn:false,background:false,...initial?.prefs};
+  const background=()=>prefs.mode==='auto'&&prefs.background;
+  const chat=()=>location.pathname.replace(/\/$/,'');
   let data=initial||{count:0,stats:[],rev:0},outbox=[],waker,wakeDue,closed=false;
   let accepted, sent, hand=false, dirty=false, lastAuto, panel, section='prefs';
   const assisted=new Set(),session=crypto.randomUUID();
@@ -142,9 +163,10 @@ module.exports = function install(owner,wakeName,initial) {
   function sync(next){
     if(next.rev<data.rev)return;
     data=next;
-    const change=prefs.mode!==next.prefs.mode||prefs.policy!==next.prefs.policy||
-      prefs.promptMode!==(next.prefs.promptMode||'tuned');
-    prefs={promptMode:'tuned',...next.prefs};
+    const change=prefs.mode!==next.prefs.mode||prefs.policy!==next.prefs.policy||prefs.learn!==next.prefs.learn||
+      !!prefs.background!==!!next.prefs.background||
+      prefs.promptMode!==(next.prefs.promptMode||'base');
+    prefs={promptMode:'base',...next.prefs};
     if(change){cancel();submitted=0}
     if(!prefs.learn||prefs.mode==='off'){hand=false;if(sent)sent.learn=false}
     if(panel && section==='stats')paint();
@@ -154,6 +176,11 @@ module.exports = function install(owner,wakeName,initial) {
   const plain=e=>e.textContent.replace(/[\u200b\ufeff]/g,'');
   function lastUser(){
     return [...current.closest(view).querySelectorAll('[data-testid=user-message-content]')].at(-1);
+  }
+  function track(value,at,observed=false){
+    if(!background()||!value||value.length>4096||!/^https?:$/.test(location.protocol)||path!==location.href)return;
+    emit({type:'watch',chat:chat(),value,selection:model(current),at,observed});
+    wake(0);
   }
   function confirm(){
     if(prefs.mode==='off'){sent=null;return}
@@ -199,6 +226,7 @@ module.exports = function install(owner,wakeName,initial) {
     sent={value,before:lastUser(),accepted,learn,until:Date.now()+30000,
       topic:['错误','失败','报错','建议','方案','选择','验证','测试','确认','完成','成功'].find(x=>topic.includes(x))||''};
     cancel();previous=JSON.stringify(rows.slice(-2));submitted=Date.now()+90000;
+    track(value,Date.now());
     wake(150);
   }
   function sameTurn(){
@@ -238,7 +266,7 @@ module.exports = function install(owner,wakeName,initial) {
   function restore(){
     if(!pending||!current||closed)return;
     if(composing||document.hidden){conceal();return}
-    if(!sameTurn()){cancel();return}
+    if(!sameTurn()){cancel(path!==location.href||!visible(current));return}
     if(!pending.text){
       if(!empty(current))return conceal();
       if(!notice?.isConnected)hint('预测中',65000,true);
@@ -283,10 +311,10 @@ module.exports = function install(owner,wakeName,initial) {
     return true;
   }
   function ready(id){
-    return pending?.id===id && !document.hidden && !composing && empty(current) && sameTurn();
+    return pending?.id===id && !pending.text && (!document.hidden||background()) && !composing && empty(current) && sameTurn();
   }
   function show(id,text,error){
-    if(!pending || pending.id!==id)return false;
+    if(!pending || pending.id!==id || pending.text)return false;
     if(!sameTurn()){cancel();return false}
     if(!text){
       const notify=pending.manual;cancel();
@@ -295,6 +323,33 @@ module.exports = function install(owner,wakeName,initial) {
     }
     pending.text=text;
     restore();return ghost?true:'cached';
+  }
+  function recall(token,item){
+    if(!lookup||token!==lookup.token||path!==location.href||closed||pending||prefs.mode==='off')return false;
+    if(item.waiting){lookup.waiting=true;return true}
+    lookup=null;
+    candidate={...item,waitUntil:Date.now()+8000};
+    resume();
+    return true;
+  }
+  function resume(){
+    if(!candidate||!current||path!==location.href)return;
+    if(candidate.until<=Date.now()||candidate.waitUntil<=Date.now())return cancel();
+    if(!visible(current)||running(current))return;
+    const sources=[],rows=messages(current,true,sources);
+    // 路由常在正文、模型按钮之前更新。短暂等待正确的内容，期间不显示、不发请求。
+    const match=candidate.match;
+    const valid=rows.length&&(match?
+      sources[0].replace(/[\u200b\ufeff]/g,'').replace(/\s+/g,' ').trim()===match.user&&
+      sources[1].replace(/[^\p{L}\p{N}]/gu,'').startsWith(match.prefix):
+      turnKey(sources)===candidate.turn);
+    if(!valid||JSON.stringify(model(current))!==candidate.model){
+      wake(250);return;
+    }
+    pending={id:candidate.id,model:candidate.model,text:candidate.text,shown:candidate.shown,snapshot:JSON.stringify(rows)};
+    candidate=null;armed=false;due=submitted=0;
+    lastAuto={key:pending.snapshot+pending.model,node:lastUser()};
+    restore();
   }
   const watch=new MutationObserver(changes=>{
     if(changes.some(m=>m.type==='attributes'||[...m.addedNodes,...m.removedNodes].some(n=>
@@ -311,10 +366,11 @@ module.exports = function install(owner,wakeName,initial) {
     const changed=path!==location.href;
     if(changed||e!==current){
       const carry=!changed&&armed,remaining=due;
-      if(changed||!e||!pending)cancel();else conceal();
+      if(changed||!e||!pending)cancel(true);else conceal();
       if(!changed&&remaining&&e&&empty(e))due=remaining;
       composing=false;ro.disconnect();watch.disconnect();current=e;path=location.href;
       if(e){
+        if(!pending&&!carry&&!due&&/^https?:$/.test(location.protocol))lookup={token:session+':'+ ++visit};
         ro.observe(e);
         watch.observe(e.closest(view),{childList:true,subtree:true,attributes:true,
           attributeFilter:['data-streaming','data-is-streaming','data-testid','aria-label']});
@@ -327,7 +383,7 @@ module.exports = function install(owner,wakeName,initial) {
   // SPA 不一定重建输入框。立刻撤销旧请求，处理在两次宿主轮询之间切走又返回的情形。
   function routeChanged(){
     if(path===location.href)return;
-    cancel();clearTurn();ro.disconnect();watch.disconnect();
+    cancel(true);clearTurn();ro.disconnect();watch.disconnect();
     current=null;path=undefined;composing=false;
     wake(0);
   }
@@ -342,15 +398,27 @@ module.exports = function install(owner,wakeName,initial) {
     if(!e)return;
     confirm();
     if(prefs.mode==='off'){cancel();hand=false;sent=null;return}
-    if(running(e)){cancel();armed=prefs.mode==='auto';submitted=0;return}
-    if(armed){armed=false;due=Date.now()+850;wake(860)}
+    if(running(e)){
+      // 新建对话可能从首页进入，第一条消息的发送按钮位于尚未挂载的页面。
+      if(!armed&&background()&&!submitted){
+        const user=lastUser();
+        if(user)track((user.querySelector('[data-quotable=true]')||user).textContent,Date.now()-15000,true);
+      }
+      if(pending||due)cancel();
+      armed=prefs.mode==='auto';submitted=0;return;
+    }
+    if(armed){
+      armed=false;
+      if(!lookup?.waiting){due=Date.now()+300;wake(310)}
+    }
     if(pending){restore();return}
-    if(composing||!empty(e)||document.hidden)return;
+    if(candidate){resume();return}
+    if(composing||!empty(e)||(document.hidden&&!background()))return;
     if(submitted&&Date.now()>submitted){submitted=0;previous=''}
     if(submitted&&!due&&prefs.mode==='auto'){
       const rows=messages(e,true);
       if(rows.length&&JSON.stringify(rows.slice(-2))!==previous){
-        submitted=0;due=Date.now()+1200;wake(1210);
+        submitted=0;due=Date.now()+550;wake(560);
       }
     }
     if(!due || Date.now()<due){if(due)wake(due-Date.now()+5);return}
@@ -363,7 +431,8 @@ module.exports = function install(owner,wakeName,initial) {
     }
     const selection=model(e);
     if(!selection.name){const requested=manual;cancel();if(requested)hint('无法识别当前模型');return}
-    const snapshot=JSON.stringify(messages(e,true).slice(-2));
+    const sources=[];
+    const snapshot=JSON.stringify(messages(e,true,sources).slice(-2));
     if(!snapshot || snapshot==="[]")return;
     const key=snapshot+JSON.stringify(selection);
     if(!manual&&lastAuto?.key===key&&lastAuto.node===lastUser())return;
@@ -372,11 +441,14 @@ module.exports = function install(owner,wakeName,initial) {
     pending={id:session+'-'+ ++serial,snapshot,manual,model:JSON.stringify(selection)};
     manual=false;submitted=0;retries=0;
     hint('预测中',65000,true);
-    return {id:pending.id,messages:rows,selection,trigger};
+    return {id:pending.id,messages:rows,selection,trigger,turn:turnKey(sources)};
   }
   function collect(){
     const request=tick();
-    return {request,events:outbox.splice(0),mounted:!!current};
+    const result={request,events:outbox.splice(0),mounted:!!current};
+    if(armed||due||pending||submitted)result.occupied=true;
+    if(lookup&&!lookup.sent){lookup.sent=true;result.visit=lookup.token}
+    return result;
   }
   on('click',ev=>{
     if(!panel?.contains(ev.target)&&current?.closest(box)?.contains(ev.target)&&
@@ -402,7 +474,10 @@ module.exports = function install(owner,wakeName,initial) {
       if(ev.key==='Escape'){ev.preventDefault();ev.stopImmediatePropagation();closePanel(true);return}
       if(ev.composedPath().includes(panel))return;
     }
-    if(ev.key==='Escape'&&!composing&&!ev.isComposing&&ev.keyCode!==229){submitted=0;cancel();return}
+    if(ev.key==='Escape'&&!composing&&!ev.isComposing&&ev.keyCode!==229){
+      if(background()&&current&&path===location.href)emit({type:'unwatch',chat:chat()});
+      submitted=0;cancel();return;
+    }
     if(!current?.contains(ev.target)||ev.isComposing||composing||ev.keyCode===229||ev.repeat)return;
     if(ev.altKey&&ev.code==='Period'&&!ev.ctrlKey&&!ev.metaKey){
       ev.preventDefault();ev.stopImmediatePropagation();openPanel();return;
@@ -455,6 +530,7 @@ module.exports = function install(owner,wakeName,initial) {
       button,select{font:inherit;cursor:pointer;color:inherit;border:0;background:none;padding:0}
       button:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
       button:hover{color:var(--accent)}
+      select:disabled,.switch:disabled{opacity:.65;cursor:default}
       .close{font-size:21px;line-height:24px;width:25px;color:var(--muted)}
       nav{border-bottom:1px solid var(--line);justify-content:flex-start;gap:22px;margin:5px 0 13px}
       nav button:focus-visible{outline:0;text-decoration:underline;text-underline-offset:4px;text-decoration-thickness:1px}nav button{color:var(--muted);padding:7px 1px;border-bottom:2px solid transparent}
@@ -504,7 +580,11 @@ module.exports = function install(owner,wakeName,initial) {
     if(!root||section!=='prefs')return;
     for(const b of root.querySelectorAll('[data-mode]'))b.setAttribute('aria-pressed',b.dataset.mode===prefs.mode);
     for(const b of root.querySelectorAll('[data-switch]'))b.setAttribute('aria-checked',!!prefs[b.dataset.switch]);
-    root.querySelector('#model').value=prefs.policy;
+    const fixed=prefs.policy==='sonnet',level=root.querySelector('#level');
+    root.querySelector('#model').value=fixed?'sonnet':'follow';
+    level.value=fixed?'low':prefs.policy;
+    level.disabled=fixed;
+    root.querySelector('[data-switch=background]').disabled=prefs.mode!=='auto';
     root.querySelector('#prompt').value=prefs.promptMode;
     root.querySelector('#prompt-note').textContent=(data.customPrompt?'本机底稿':'内置中文底稿')+
       (prefs.promptMode==='base'?' · 沿用原句，不追加调整。':' · 参考你的原话，保留任务限制。');
@@ -512,8 +592,9 @@ module.exports = function install(owner,wakeName,initial) {
     root.querySelector('footer button').disabled=!data.count;
   }
   function change(key,value){
+    if(prefs[key]===value)return;
     prefs[key]=value;
-    if(key==='mode'||key==='policy'||key==='promptMode'){cancel();submitted=0}
+    if(key!=='prefix'){cancel();submitted=0}
     if(key==='learn'||value==='off'){hand=false;if(sent)sent.learn=false}
     if(key==='prefix')restore();
     emit({type:'settings',key,value});refresh();
@@ -522,6 +603,7 @@ module.exports = function install(owner,wakeName,initial) {
     const b=root.querySelector('footer button');
     b.onclick=()=>{
       if(b.dataset.confirm==='yes'){
+        if(type==='clearSamples')cancel();
         emit({type});b.disabled=true;b.textContent='已清空';
       }else{
         const old=b.textContent;b.textContent='确认清空？';b.dataset.confirm='yes';
@@ -534,9 +616,13 @@ module.exports = function install(owner,wakeName,initial) {
     for(const b of root.querySelectorAll('[data-section]'))b.setAttribute('aria-pressed',b.dataset.section===section);
     if(section==='prefs'){
       main.innerHTML=`<div class="mode" role="group" aria-label="预测方式"><button data-mode="auto">自动</button><button data-mode="manual">仅手动</button><button data-mode="off">暂停</button></div>
-        <div class="line"><label for="model">预测模型</label><select id="model"><option value="follow">跟随模型和强度</option><option value="low">跟随模型 · 低强度</option><option value="sonnet">固定 Sonnet 5.5 低</option></select></div>
+        <div class="line"><label for="model">预测模型</label><select id="model"><option value="follow">跟随当前模型</option><option value="sonnet">固定 Sonnet 5.5 低</option></select></div>
+        <div class="line"><label for="level">预测强度</label><select id="level"><option value="follow">跟随主对话</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="xhigh">超高</option></select></div>
+        <p>只调预测，主对话不变。可用档位取决于模型。</p>
         <div class="line"><label for="prompt">预测提示词</label><select id="prompt" aria-describedby="prompt-note"><option value="base">原句版</option><option value="tuned">调整版</option></select></div>
         <p id="prompt-note"></p>
+        <div class="switchrow"><span>后台预测</span><button class="switch" role="switch" data-switch="background" aria-label="后台预测" aria-describedby="background-note"></button></div>
+        <p id="background-note">仅自动模式。切走后读取对应会话的本地记录，将本轮问答交给预测模型，消耗额度。旧历史不补跑。</p>
         <div class="switchrow"><span>输入时续写匹配的后半句</span><button class="switch" role="switch" data-switch="prefix" aria-label="前缀续写"></button></div>
         <p>空输入框按 Alt + / 重新预测，Esc 丢弃建议。</p>
         <div class="note"><div class="switchrow"><span>跨会话语气库</span><button class="switch" role="switch" data-switch="learn" aria-label="跨会话语气库"></button></div>
@@ -546,6 +632,7 @@ module.exports = function install(owner,wakeName,initial) {
       for(const b of main.querySelectorAll('[data-switch]'))b.onclick=()=>change(b.dataset.switch,!prefs[b.dataset.switch]);
       main.querySelector('#prompt').onchange=ev=>change('promptMode',ev.target.value);
       main.querySelector('#model').onchange=ev=>change('policy',ev.target.value);
+      main.querySelector('#level').onchange=ev=>change('policy',ev.target.value);
       clearButton('clearSamples');refresh();
     }else{
       const list=data.stats;
@@ -585,10 +672,10 @@ module.exports = function install(owner,wakeName,initial) {
 
   const timer=setInterval(()=>{if(Date.now()-last>20000)destroy()},5000);
   function destroy(){
-    closed=true;clearTimeout(waker);cancel();closePanel();watch.disconnect();ro.disconnect();
+    closed=true;clearTimeout(waker);cancel(true);closePanel();watch.disconnect();ro.disconnect();
     events.abort();clearInterval(timer);style.remove();delete window.__agyTab;
   }
-  window.__agyTab={owner,tick,collect,sync,ready,show,destroy};
+  window.__agyTab={owner,tick,collect,sync,ready,show,recall,destroy};
   // 热升级只在同页、同轮、未开始编辑时接回旧版仍可见的建议。
   const carry=window.__agyTabUpgrade;
   if(carry){

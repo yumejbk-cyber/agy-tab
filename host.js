@@ -4,10 +4,11 @@ const {spawn}=require('node:child_process');
 const {randomUUID}=require('node:crypto');
 const {discover,connect,inWorkbench}=require('./cdp');
 const install=require('./runtime');
-const {Local,Latest,forModel}=require('./local');
+const {Local,Latest,Suggestions,forModel}=require('./local');
 const dir=path.join(os.homedir(),'.gemini','antigravity','plugin_data','agy-tab');
 fs.mkdirSync(dir,{recursive:true});
 const local=new Local(dir),limits=new Map();
+const background=()=>local.prefs.background&&local.prefs.mode==='auto';
 function snapshot(){
   return {...local.public(),customPrompt:fs.existsSync(path.join(__dirname,'codex-5.3.txt'))};
 }
@@ -60,7 +61,8 @@ function start(){
 function predict(messages,selection){
   clearTimeout(idle);
   const proc=child||start();
-  report('预测中',{model:selection.name,promptMode:local.prefs.promptMode,level:selection.level,usage:null,seconds:null,resume:null});
+  report('预测中',{model:selection.name,promptMode:local.prefs.promptMode,level:selection.level,usage:null,seconds:null,
+    setupSeconds:null,promptSeconds:null,resume:null});
   return new Promise(resolve=>{
     const timeout=setTimeout(()=>fail(proc),65000);
     waiting=result=>{
@@ -86,16 +88,18 @@ function sync(){
 async function deliver(page,id,text,error){
   return invoke(page,(o,id,t,err)=>window.__agyTab?.owner===o&&window.__agyTab.show(id,t,err),id,text,error);
 }
-const queue=new Latest(async ({page,req})=>{
+async function runJob({page,req}){
   const {id,messages,selection,trigger}=req;
   if(closing||page.c.closed)return;
+  if(req.chat&&page.cache.inflight.get(req.chat)!==id)return;
   const actual=forModel(selection,process.argv.includes('--test-sonnet-low')?'sonnet':local.prefs.policy);
   const key=actual.name;
   const limit=limits.get(key);
   if(limit?.until>Date.now() && trigger!=='手动'){
     return deliver(page,id,null,'当前模型暂停中');
   }
-  const valid=await invoke(page,(o,id)=>window.__agyTab?.owner===o&&window.__agyTab.ready(id),id);
+  const valid=req.background?background()&&!!page.cache.background.match(req.chat,req.turn):
+    await invoke(page,(o,id)=>window.__agyTab?.owner===o&&window.__agyTab.ready(id),id);
   if(valid!==true)return deliver(page,id,null,'输入状态已变化');
   if(closing||local.prefs.mode==='off'||(trigger==='自动'&&local.prefs.mode!=='auto'))return deliver(page,id,null,'已暂停');
   const start=Date.now();
@@ -106,29 +110,44 @@ const queue=new Latest(async ({page,req})=>{
     const until=Date.now()+((quota||count>=2)?3600000:60000);
     limits.set(key,{count,until});
     const msg=quota?'额度或速率受限':result?.error||'预测失败';
-    report(msg,{resume:new Date(until).toISOString()});
+    report(msg,{resume:new Date(until).toISOString(),seconds:(Date.now()-start)/1000});
     return deliver(page,id,null,msg);
   }
   limits.delete(key);
   const seconds=(Date.now()-start)/1000;
   local.record(id,actual,seconds);
-  const ok=await deliver(page,id,result.suggestion,null);
-  report(!result.suggestion?'本轮无建议':ok===true?'灰字已显示':ok==='cached'?'已暂存，等待删空':'建议已过期',
-    {trigger,seconds,usage:result.usage});
+  const ok=await page.cache.deliver(req,result.suggestion,background());
+  report(!result.suggestion?'本轮无建议':ok===true?'灰字已显示':ok==='background'?'后台建议已暂存':ok==='cached'?'已暂存，等待显示':'建议已过期',
+    {trigger,seconds,setupSeconds:result.setupSeconds,promptSeconds:result.promptSeconds,usage:result.usage});
   sync();
+}
+const queue=new Latest(async job=>{
+  try{await runJob(job)}finally{job.page.cache.finish(job.req)}
 });
+function enqueue(page,req){
+  void queue.push({page,req,discard:()=>{
+    page.cache.finish(req);
+    if(!req.background)return deliver(page,req.id,null,'已跳过旧请求').catch(()=>{});
+  }});
+}
+function checkBackground(page){
+  if(!background()||closing||page.c.closed)return;
+  const req=page.cache.background.next(page.cache.chat,Date.now(),page.cache.occupied);
+  if(!req)return;
+  page.cache.begin(req);enqueue(page,req);
+}
 async function poll(page){
   if(closing||!page.wake)return;
   if(page.polling){page.again=true;return}
   page.polling=true;
   try{
-    const r=await invoke(page,id=>window.__agyTab?.owner===id?window.__agyTab.collect():{install:true});
+    const r=await page.cache.collect(background());
     if(r?.state==='outside'){
       if(page.mounted!==null){
         page.mounted=null;
         if(![...pages.values()].some(p=>p.mounted))report('等待对话');
       }
-      return;
+      checkBackground(page);return;
     }
     const editor=r?.install?await invoke(page,install,page.wake,snapshot()):r?.mounted;
     if(typeof editor==='boolean'&&(r?.install||editor!==page.mounted)){
@@ -138,7 +157,13 @@ async function poll(page){
     }
     if(r?.events?.length){
       const before=local.rev;
-      for(const e of r.events)local.update(e);
+      for(const e of r.events){
+        if(['forget','watch','unwatch'].includes(e.type))continue;
+        if(e.type==='clearSamples'||(e.type==='settings'&&e.key!=='prefix')){
+          for(const other of pages.values())other.cache.clear();
+        }
+        local.update(e);
+      }
       if(local.rev!==before)sync();
     }
     const req=r?.request;
@@ -146,8 +171,9 @@ async function poll(page){
       const {id,messages,selection}=req;
       if(!selection?.name || selection.name.length>80 || typeof id!=='string')return;
       if(!Array.isArray(messages)||messages.length>20||!messages.every(m=>['user','assistant'].includes(m.role)&&typeof m.text==='string'&&m.text.length<=900))return;
-      void queue.push({page,req,discard:()=>deliver(page,id,null,'已跳过旧请求').catch(()=>{})});
+      enqueue(page,req);
     }
+    if(!r?.install)checkBackground(page);
   }catch{page.c.close()}
   finally{
     page.polling=false;
@@ -167,6 +193,7 @@ async function main(){
           const c=await connect(t);
           pages.set(t.socket,{t,c});
           const page=pages.get(t.socket);
+          page.cache=new Suggestions((fn,...args)=>invoke(page,fn,...args));
           c.on('close',()=>pages.delete(t.socket));
           page.wake='__agtWake'+randomUUID().replaceAll('-','');
           c.on('Runtime.bindingCalled',({name})=>{
@@ -179,7 +206,10 @@ async function main(){
     }
     if(pages.size)lastSeen=Date.now();
     else if(Date.now()-lastSeen>90000)break;
-    for(const page of pages.values())void poll(page);
+    for(const page of pages.values()){
+      page.cache.prune();
+      void poll(page);
+    }
     await delay(2200);
   }
   closing=true;

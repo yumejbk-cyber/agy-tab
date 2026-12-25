@@ -1,7 +1,9 @@
 'use strict';
 const fs=require('node:fs'), path=require('node:path');
-const defaults={mode:'auto',promptMode:'tuned',policy:'follow',learn:false,prefix:true};
-const allowed={promptMode:['base','tuned'],mode:['auto','manual','off'],policy:['follow','low','sonnet'],learn:[true,false],prefix:[true,false]};
+const {Background}=require('./background');
+const defaults={mode:'auto',promptMode:'base',policy:'follow',learn:false,prefix:true,background:false};
+const levels=['low','medium','high','xhigh'];
+const allowed={promptMode:['base','tuned'],mode:['auto','manual','off'],policy:['follow',...levels,'sonnet'],learn:[true,false],prefix:[true,false],background:[true,false]};
 function filter(text){
   // 仅收短口语，尽量排除地址、账号、编号、项目路径、链接和凭据。
   return typeof text==='string' && text.length>=2 && text.length<=48 &&
@@ -18,7 +20,7 @@ function category(s){
 }
 function forModel(s,policy){
   if(policy==='sonnet')return {name:'Claude Sonnet 5.5',level:'low'};
-  return {name:s.name,level:policy==='low'?'low':s.level};
+  return {name:s.name,level:levels.includes(policy)?policy:s.level};
 }
 const label=s=>s.name+(s.level?' · '+({low:'低',medium:'中',high:'高',xhigh:'极高'}[s.level]||s.level):'');
 class Local {
@@ -86,20 +88,140 @@ class Local {
     this.save();
   }
 }
+// 每条工作台连接独立持有。只在内存里保留建议和校验信息，不写入 Local。
+class Suggestions {
+  constructor(invoke,background=new Background()){
+    this.items=new Map();this.invoke=invoke;this.background=background;
+    this.inflight=new Map();this.chat=null;this.visit=null;
+  }
+  clear(){this.items.clear();this.inflight.clear();this.background.jobs.clear()}
+  prune(){
+    const now=Date.now();
+    for(const [chat,item] of this.items)if(item.until<=now)this.items.delete(chat);
+  }
+  save(chat,req,text,shown){
+    if(!chat||!text||!req.turn)return;
+    this.prune();
+    this.items.delete(chat);
+    this.items.set(chat,{id:req.id,turn:req.turn,model:JSON.stringify(req.selection),background:!!req.background,
+      text,shown,until:Date.now()+60*60*1000});
+    if(this.items.size>32)this.items.delete(this.items.keys().next().value);
+  }
+  update(event,enabled){
+    if(event.type==='watch'||event.type==='unwatch'){
+      if(event.observed&&this.inflight.has(event.chat))return;
+      if(enabled&&event.type==='watch')this.background.track(event);
+      else this.background.jobs.delete(event.chat);
+      if(event.observed)return;
+      this.inflight.delete(event.chat);
+      this.items.delete(event.chat);
+      return;
+    }
+    if(event.type!=='forget'&&event.type!=='shown')return;
+    if(event.type==='forget'){
+      for(const [chat,id] of this.inflight)if(id===event.id)this.inflight.delete(chat);
+    }
+    for(const [chat,item] of this.items){
+      if(item.id!==event.id)continue;
+      if(event.type==='forget')this.items.delete(chat);
+      else item.shown=true;
+      break;
+    }
+  }
+  get(chat){
+    this.prune();
+    const item=this.items.get(chat);
+    if(item){
+      this.items.delete(chat);
+      this.items.set(chat,item);
+    }
+    return item;
+  }
+  async replay(){
+    const {chat,visit}=this;
+    const item=chat&&visit&&(this.get(chat)||(this.inflight.has(chat)&&{waiting:true}));
+    if(!item)return;
+    let match;
+    if(item.background){
+      match=this.background.match(chat,item.turn);
+      if(!match){this.items.delete(chat);return}
+    }
+    return this.invoke((o,chat,token,item)=>{
+      if(window.__agyTab?.owner===o&&location.pathname.replace(/\/$/,'')===chat)
+        return window.__agyTab.recall(token,item);
+    },chat,visit,{...item,match});
+  }
+  begin(req){
+    if(!req.chat)return;
+    this.items.delete(req.chat);
+    this.background.jobs.delete(req.chat);
+    this.inflight.set(req.chat,req.id);
+  }
+  finish(req){
+    if(this.inflight.get(req.chat)===req.id)this.inflight.delete(req.chat);
+  }
+  async collect(enabled=false){
+    // 只从经过 inWorkbench 校验的当前页面取会话路径，切换途中再校验一次。
+    const r=await this.invoke(o=>{
+      if(window.__agyTab?.owner!==o)return {install:true};
+      const result=window.__agyTab.collect();
+      if(/^https?:$/.test(location.protocol)){
+        const chat=location.pathname.replace(/\/$/,'');
+        if(result.request)result.request.chat=chat;
+        result.chat=chat;
+      }
+      return result;
+    });
+    if(this.chat!==r?.chat){this.chat=r?.chat;this.visit=null}
+    this.occupied=!!r?.occupied;
+    if(!r?.events)return r;
+    for(const e of r.events)this.update(e,enabled);
+    if(r.request)this.begin(r.request);
+    if(r.visit){
+      this.visit=r.visit;
+      await this.replay();
+    }
+    delete r.chat;delete r.visit;delete r.occupied;
+    return r;
+  }
+  async deliver(req,text,enabled=false){
+    const ok=req.background?false:await this.invoke((o,id,s)=>window.__agyTab?.owner===o&&window.__agyTab.show(id,s),req.id,text);
+    if(req.chat&&this.inflight.get(req.chat)!==req.id)return false;
+    this.finish(req);
+    if(ok===true||ok==='cached')this.save(req.chat,req,text,ok===true);
+    else if(enabled&&req.chat&&req.trigger==='自动'&&text){
+      this.save(req.chat,req,text,false);
+      if(this.chat===req.chat)await this.replay();
+      return 'background';
+    }
+    return ok;
+  }
+}
 // 单进程串行。等待时只保留最近一条，启动前重新询问页面。
 class Latest {
-  constructor(run){ this.run=run;this.queued=null;this.busy=false }
+  constructor(run){ this.run=run;this.queued=null;this.busy=false;this.later=new Map() }
   async push(job){
-    if(this.queued)this.queued.discard();
-    this.queued=job;
+    if(job.req?.background){
+      const key=job.req.chat;
+      this.later.get(key)?.discard();
+      this.later.set(key,job);
+      if(this.later.size>8){
+        const [first,old]=this.later.entries().next().value;
+        this.later.delete(first);old.discard();
+      }
+    }else{
+      if(this.queued)this.queued.discard();
+      this.queued=job;
+    }
     if(this.busy)return;
     this.busy=true;
     try{
-      while(this.queued){
-        const next=this.queued;this.queued=null;
+      while(this.queued||this.later.size){
+        const next=this.queued||this.later.values().next().value;this.queued=null;
+        if(next.req?.background)this.later.delete(next.req.chat);
         try{await this.run(next)}catch{next.discard()}
       }
     }finally{this.busy=false}
   }
 }
-module.exports={Local,Latest,filter,forModel,category,label};
+module.exports={Local,Latest,Suggestions,filter,forModel,category,label};

@@ -16,7 +16,7 @@ NAME = "tab-predict"
 MODEL = "claude-sonnet-5-5"
 # 发布包使用自编写的提示词，开发者可选择仅本地使用的覆盖文件。
 override = ROOT / "codex-5.3.txt"
-def prompt_for(mode="tuned"):
+def prompt_for(mode="base"):
     """每轮按固定文件名选取基础提示词，保留本机覆盖文件。"""
     if mode not in ("base", "tuned"):
         raise ValueError("未知提示词模式")
@@ -181,7 +181,7 @@ def resolve_model(session, selection):
     return model, level
 
 
-def run(w, text=None, selection=None, prompt_mode="tuned"):
+def run(w, text=None, selection=None, prompt_mode="base"):
     c, cwd, log = w
     start = time.monotonic()
     r, _ = c.call("session/new", cwd=cwd, mcpServers=[])
@@ -190,8 +190,9 @@ def run(w, text=None, selection=None, prompt_mode="tuned"):
     try:
         check_log(log)
         model, level = resolve_model(r, selection)
+        opts = {o["id"]: o.get("currentValue") for o in r.get("configOptions", [])}
         for key, value in [("model", model), ("thought_level", level)]:
-            if value is None:
+            if value is None or opts.get(key) == value:
                 continue
             r, _ = c.call("session/set_config_option", **args, configId=key, value=value)
             opts = {o["id"]: o["currentValue"] for o in r["configOptions"]}
@@ -203,13 +204,15 @@ def run(w, text=None, selection=None, prompt_mode="tuned"):
         if text is None:
             return sid, elapsed
         check_log(log)
+        submitted = time.monotonic()
         result, answer = c.call("session/prompt", **args,
             prompt=[{"type": "text", "text": prompt_for(prompt_mode) + "\n\n对话数据：\n" + text}])
         if result.get("stopReason") != "end_turn":
             check_quota(result)
             raise RuntimeError("预测中断")
         return {"model": model, "level": level, "suggestion": parse(answer), "usage": result.get("usage"),
-                "seconds": round(time.monotonic()-start, 3)}
+                "seconds": round(time.monotonic()-start, 3), "setupSeconds": elapsed,
+                "promptSeconds": round(time.monotonic()-submitted, 3)}
     finally:
         c.call("session/close", **args)
 
@@ -227,11 +230,14 @@ if __name__ == "__main__":
                 req = json.loads(line)
                 try:
                     if isinstance(req, dict):
-                        reply = run(w, context(req["messages"], req.get("examples", [])), req["selection"], req.get("promptMode", "tuned"))
+                        reply = run(w, context(req["messages"], req.get("examples", [])), req["selection"], req.get("promptMode", "base"))
                     else:
                         reply = run(w, context(req))
                 except QuotaError:
                     reply = {"error": "quota"}
+                except queue.Empty:
+                    print(json.dumps({"error": "预测超时，建议降低预测强度"}), flush=True)
+                    break
                 except ValueError:
                     reply = {"error": "模型或回复格式不可用"}
                 print(json.dumps(reply), flush=True)

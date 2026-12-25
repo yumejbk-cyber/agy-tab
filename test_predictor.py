@@ -14,8 +14,10 @@ class Tests(unittest.TestCase):
             extra = (p.ROOT/"adjustments.txt").read_text("utf8")
             self.assertIn("参考用户自己的原话", extra)
             self.assertEqual(p.prompt_for("base"), default)
-            self.assertEqual(p.prompt_for(), default.rstrip()+"\n\n"+extra)
+            self.assertEqual(p.prompt_for(), default)
+            self.assertEqual(p.prompt_for("tuned"), default.rstrip()+"\n\n"+extra)
             p.override.write_text("测试原句", encoding="utf8")
+            self.assertEqual(p.prompt_for(), "测试原句")
             self.assertEqual(p.prompt_for("base"), "测试原句")
             self.assertEqual(p.prompt_for("tuned"), "测试原句\n\n"+extra)
             with self.assertRaises(ValueError):
@@ -77,9 +79,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(p.run((Fake(), ".", Log()), "[]")["suggestion"], "先测一下")
         self.assertEqual(calls[-1], "session/close")
         self.assertEqual(calls.count("session/prompt"), 1)
-        p.run((Fake(), ".", Log()), "[]", prompt_mode="base")
-        self.assertTrue(prompts[0].startswith(p.prompt_for("tuned")))
-        self.assertEqual(prompts[1], p.prompt_for("base") + "\n\n对话数据：\n[]")
+        self.assertEqual(calls.count("session/set_config_option"), 1)
+        p.run((Fake(), ".", Log()), "[]", prompt_mode="tuned")
+        self.assertEqual(prompts[0], p.prompt_for("base") + "\n\n对话数据：\n[]")
+        self.assertEqual(prompts[1], p.prompt_for("tuned") + "\n\n对话数据：\n[]")
 
 
 if __name__ == "__main__":
