@@ -117,32 +117,46 @@ module.exports = function install(owner,wakeName,initial) {
   }
   const ro=new ResizeObserver(place);
   const bodies=new WeakMap();
-  function messages(e,brief=false,sources) {
+  function messages(e,brief=false,sources,pastUsers) {
     const v=e.closest(view);
-    const nodes=[...v.querySelectorAll('[data-testid=user-message],[data-testid=agent-response]')].slice(brief?-2:-20);
-    const rows=[];
-    for(const n of nodes){
+    const all=[...v.querySelectorAll('[data-testid=user-message],[data-testid=agent-response]')];
+    const nodes=all.slice(brief?-2:-20),rows=[];
+    function read(n){
       const user=n.dataset.testid==='user-message';
       const body=user ? n.querySelector('[data-testid=user-message-content] [data-quotable=true]') || n.querySelector('[data-testid=user-message-content]') :
         [...n.querySelectorAll('[data-testid=planner-response-text], .leading-relaxed.select-text')].filter(visible).at(-1);
-      if(!body) {if(n===nodes.at(-1))return []; continue}
+      if(!body)return;
       const source=body.textContent;
-      if(sources)sources.push(source);
       const cached=bodies.get(body);
-      if(cached?.source===source){
-        rows.push({role:user?'user':'assistant',text:cached.text,...(user&&assisted.has(cached.text)?{assisted:true}:{})});
-        continue;
-      }
+      if(cached?.source===source)return cached;
       const clone=body.cloneNode(true);
-      clone.querySelectorAll('pre,script,style,svg,[aria-hidden=true],[data-testid*=code-block],table').forEach(x=>x.remove());
-      // 保留正文段落与列表中的文件链接芯片文本，仅移除独立操作按钮。
+      // 先剥离纯 UI 控件噪声（脚本、图标、隐藏装饰与独立操作按钮），保留完整正文、代码块和表格用于生成稳定的 turnKey。
+      clone.querySelectorAll('script,style,svg,[aria-hidden=true]').forEach(x=>x.remove());
+      // 保留正文段落与列表中的文件链接芯片文本，仅移除独立操作按钮（如代码块复制/换行按钮）。
       clone.querySelectorAll('button').forEach(x=>{if(!x.closest('p,li,h1,h2,h3,h4,h5,h6,blockquote'))x.remove()});
       clone.querySelectorAll('p,li,br').forEach(x=>x.append(' '));
+      const key=clone.textContent.replace(/\s+/g,' ').trim();
+      clone.querySelectorAll('pre,[data-testid*=code-block],table').forEach(x=>x.remove());
       const raw=clone.textContent.replace(/\s+/g,' ').trim();
-      if(!raw){if(n===nodes.at(-1))return [];continue}
+      if(!raw)return;
       const text=raw.length>900?raw.slice(0,420)+'…'+raw.slice(-470):raw;
-      bodies.set(body,{source,text});
-      rows.push({role:user?'user':'assistant',text,...(user&&assisted.has(text)?{assisted:true}:{})});
+      const item={source,text,key:key||raw};
+      bodies.set(body,item);
+      return item;
+    }
+    // 只有实际发起 Plus 预测才回看已渲染的早期用户节点，保持时间顺序。
+    if(pastUsers){
+      const older=all.slice(0,-20).filter(n=>n.dataset.testid==='user-message');
+      for(const n of older.length>48?[...older.slice(0,8),...older.slice(-40)]:older){
+        const text=read(n)?.text;
+        if(text&&!assisted.has(text))pastUsers.push(text);
+      }
+    }
+    for(const n of nodes){
+      const user=n.dataset.testid==='user-message',item=read(n);
+      if(!item?.text){if(n===nodes.at(-1))return [];continue}
+      if(sources)sources.push(item.key);
+      rows.push({role:user?'user':'assistant',text:item.text,...(user&&assisted.has(item.text)?{assisted:true}:{})});
     }
     return rows.at(-1)?.role==='assistant' && rows.some(x=>x.role==='user') ? rows : [];
   }
@@ -384,7 +398,7 @@ module.exports = function install(owner,wakeName,initial) {
   const norm=s=>s.replace(/[^\p{L}\p{N}]/gu,'');
   function resume(){
     if(!candidate||!current||path!==location.href)return;
-    if(candidate.waitUntil<=Date.now()){candidate=null;return}
+    if(candidate.waitUntil<=Date.now()){log('resumeTimeout',{bg:!!candidate.background});candidate=null;return}
     if(!visible(current)||running(current))return;
     const sources=[],rows=messages(current,true,sources);
     // 路由常在正文、模型按钮之前更新。短暂等待正确的内容，期间不显示、不发请求。
@@ -489,7 +503,8 @@ module.exports = function install(owner,wakeName,initial) {
     if(!due || Date.now()<due){if(due)wake(due-Date.now()+5);return}
     due=0;
     if(!manual&&prefs.mode!=='auto')return;
-    const rows=messages(e);
+    const pastUsers=prefs.promptMode==='plus'?[]:null;
+    const rows=messages(e,false,null,pastUsers);
     if(!rows.length){
       if(!manual&&retries++<12){
         due=Date.now()+500;wake(510);
@@ -519,7 +534,8 @@ module.exports = function install(owner,wakeName,initial) {
     hint('预测中',65000,true);
     const review=approved?.text;
     approved=null;
-    return {id:pending.id,messages:rows,selection,trigger,turn:turnKey(sources),...(review?{review}:{})};
+    return {id:pending.id,messages:rows,selection,trigger,turn:turnKey(sources),
+      ...(pastUsers?.length?{pastUsers}:{}),...(review?{review}:{})};
   }
   function collect(){
     const next=tick();
@@ -584,8 +600,15 @@ module.exports = function install(owner,wakeName,initial) {
     }
     if(ev.key==='Escape'&&!composing&&!ev.isComposing&&ev.keyCode!==229){
       if(compCanceled){compCanceled=false;log('escIgnored');scheduleRestore();return}
-      if(background()&&current&&path===location.href)emit({type:'unwatch',chat:chat()});
-      submitted=0;cancel(false,'escape');return;
+      const inBox=!!(current&&(current.contains(ev.target)||current.closest(box)?.contains(ev.target)));
+      const bare=!ev.target||ev.target===document||ev.target===document.body||ev.target===document.documentElement;
+      const overlay=[...document.querySelectorAll('[role=dialog],[role=alertdialog],[role=menu],[role=listbox]')].some(visible);
+      if(overlay||(!inBox&&!bare))return;
+      if(pending||candidate||due||armed||submitted){
+        if(background()&&current&&path===location.href)emit({type:'unwatch',chat:chat()});
+        submitted=0;cancel(false,'escape');
+      }
+      return;
     }
     if(composing&&ev.isComposing===false&&ev.keyCode!==229&&ev.key!=='Process')composing=false;
     if(!current?.contains(ev.target)||ev.isComposing||composing||ev.keyCode===229||ev.repeat)return;
@@ -771,7 +794,7 @@ module.exports = function install(owner,wakeName,initial) {
     root.querySelector('#deck').hidden=prefs.promptMode!=='plus';
     if(!deckPreview)root.querySelector('#deck-open').disabled=prefs.mode==='off';
     root.querySelector('#prompt-note').textContent=prefs.promptMode==='plus'?
-      '沿用原句底稿，能分辨你在和谁说话，也会留意作品细节。':prefs.promptMode==='natural'?
+      '回看本对话较早的原话，判断你此刻还想完成什么。':prefs.promptMode==='natural'?
       '顺着上文接话、接梗，工作时保留你的限制。':(data.customPrompt?'本机底稿':'内置中文底稿')+
       (prefs.promptMode==='enhanced'?' · 原文不变，保留更多上下文，精选语气样本。':prefs.promptMode==='base'?' · 沿用原句，不追加调整。':' · 参考你的原话，保留任务限制。');
     root.querySelector('.count').textContent='本机已保存 '+data.count+' / 60 条';

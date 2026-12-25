@@ -4,7 +4,7 @@ const {spawn,execFile}=require('node:child_process');
 const {randomUUID}=require('node:crypto');
 const {discover,connect,inWorkbench}=require('./cdp');
 const install=require('./runtime');
-const {Local,Latest,Suggestions,forModel}=require('./local');
+const {Local,Latest,Suggestions,GoalMemory,forModel}=require('./local');
 const {Background}=require('./background');
 const {SavedSuggestions}=require('./cache');
 const ROOT=path.resolve(__dirname,'..');
@@ -39,7 +39,7 @@ if(fs.existsSync(lock)){
 fs.writeFileSync(lock,String(process.pid),{flag:'wx'});
 const saved=new SavedSuggestions(dir,local);
 const bg=new Background(undefined,saved.jobs);
-const prevHistory=new Map();
+const prevHistory=new Map(),goals=new GoalMemory();
 function owns(){try{return fs.readFileSync(lock,'utf8')===String(process.pid)}catch{return false}}
 function fail(proc){
   if(proc!==child)return;
@@ -64,7 +64,7 @@ function start(){
   proc.on('exit',()=>fail(proc));
   return proc;
 }
-function predict(messages,selection,prevSuggestion=null,review=null){
+function predict(messages,selection,prevSuggestion=null,review=null,pastUsers=null){
   clearTimeout(idle);
   const proc=child||start();
   report('预测中',{model:selection.name,promptMode:local.prefs.promptMode,level:selection.level,usage:null,seconds:null,
@@ -80,6 +80,7 @@ function predict(messages,selection,prevSuggestion=null,review=null){
       resolve(result);
     };
     const payload={messages,selection,promptMode:local.prefs.promptMode,examples:local.examples(messages)};
+    if(pastUsers?.length)payload.pastUsers=pastUsers;
     if(prevSuggestion)payload.prevSuggestion=prevSuggestion;
     if(review)payload.review=review;
     proc.stdin.write(JSON.stringify(payload)+'\n');
@@ -120,7 +121,9 @@ async function runJob({page,req}){
   const start=Date.now();
   if(req.review&&(trigger!=='手动'||req.background||local.prefs.promptMode!=='plus'||
       typeof req.review!=='string'||req.review.length>480))return deliver(page,id,null,'审阅已过期');
-  const result=await predict(messages,actual,req.review?null:page.cache.lastFor(req.chat),req.review);
+  const previous=page.cache.lastFor(req.chat);
+  const pastUsers=local.prefs.promptMode==='plus'?goals.before(req,previous):null;
+  const result=await predict(messages,actual,req.review?null:previous,req.review,pastUsers);
   if(!result||result.error){
     const count=(limit?.count||0)+1;
     const quota=result?.error==='quota';
@@ -206,6 +209,7 @@ async function poll(page){
         if(['forget','watch','unwatch'].includes(e.type))continue;
         if(e.type==='pickDeck'){pickDeck(page,e.token);continue}
         if(e.type==='clearCache'||e.type==='clearSamples'||(e.type==='settings'&&e.key!=='prefix')){
+          goals.clear();
           for(const other of pages.values())other.cache.clear();
         }
         local.update(e);
@@ -218,6 +222,8 @@ async function poll(page){
       const {id,messages,selection}=req;
       if(!selection?.name || selection.name.length>80 || typeof id!=='string')return;
       if(!Array.isArray(messages)||messages.length>20||!messages.every(m=>['user','assistant'].includes(m.role)&&typeof m.text==='string'&&m.text.length<=900&&!m.silent))return;
+      if(req.pastUsers!==undefined&&(!Array.isArray(req.pastUsers)||req.pastUsers.length>48||
+          !req.pastUsers.every(s=>typeof s==='string'&&s.length<=900)))return;
       enqueue(page,req);
     }
     if(!r?.install)checkBackground(page,r?.probe);

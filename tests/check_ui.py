@@ -135,6 +135,26 @@ id=ask();t.show(id,'快照变化检查');
 document.querySelector('.leading-relaxed p').textContent='已更新回复';
 t.tick();
 ok(t.diag().cancels.at(-1)?.reason==='sameTurn:snapshot'&&!JSON.stringify(t.diag()).includes('快照变化检查'));
+// 坑1：代码块按钮汉化/隐藏装饰变化不破坏 turnKey，代码块真实内容变化仍可区分。
+const replyBox=document.querySelector('.leading-relaxed');
+replyBox.innerHTML='<p>已更新回复</p><pre>const a=1;</pre><button>Copy</button>';
+key('/',{altKey:true,code:'Slash'});const t1=t.tick();key('Escape');
+replyBox.innerHTML='<p>已更新回复</p><pre>const a=1;</pre><button>复制</button><span aria-hidden="true">badge</span>';
+key('/',{altKey:true,code:'Slash'});const t2=t.tick();key('Escape');
+ok(t2.turn===t1.turn);
+replyBox.innerHTML='<p>已更新回复</p><pre>const a=2;</pre><button>复制</button>';
+key('/',{altKey:true,code:'Slash'});const t3=t.tick();
+ok(t3.turn!==t1.turn);
+// 坑2：非输入区按钮或可见弹窗存在时按 Escape 不误杀灰字。
+t.show(t3.id,'Esc护栏测试');
+const sideBtn=document.createElement('button');sideBtn.textContent='侧栏';document.body.append(sideBtn);
+sideBtn.focus();sideBtn.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Escape'}));
+ok(ghost()?.firstChild.data==='Esc护栏测试');
+const dlg=document.createElement('div');dlg.setAttribute('role','dialog');dlg.style.cssText='width:80px;height:40px';dlg.textContent='弹窗';document.body.append(dlg);
+e.focus();key('Escape');
+ok(ghost()?.firstChild.data==='Esc护栏测试');
+dlg.remove();sideBtn.remove();
+key('Escape');ok(!ghost());
 e.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));ok(!!menu());
 menu().querySelector('[data-mode=off]').click();key('Escape');key('/',{code:'Slash',altKey:true});ok(!t.tick());
 key('.',{code:'Period',altKey:true});menu().querySelector('[data-mode=auto]').click();
@@ -151,4 +171,4 @@ with tempfile.TemporaryDirectory() as d:
     proc=subprocess.run([r'C:\Program Files\Google\Chrome\Application\chrome.exe','--headless','--disable-gpu','--no-first-run','--disable-background-networking','--user-data-dir='+d+'/edge','--dump-dom',f.as_uri()],capture_output=True,timeout=25,creationflags=subprocess.CREATE_NO_WINDOW)
     out=proc.stdout.decode('utf8')
     print(out.split('<title>')[-1].split('</title>')[0])
-    assert '<title>通过101</title>' in out
+    assert '<title>通过106</title>' in out

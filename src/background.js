@@ -123,4 +123,4 @@ class Background {
     if(prefix)return {user:compact(row.user),prefix};
   }
 }
-module.exports={Background};
+module.exports={Background,validChat};

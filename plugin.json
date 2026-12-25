@@ -1,7 +1,7 @@
 {
   "name": "agy-tab",
   "logo": "assets/logo.svg",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "displayName": "下一句 · Tab",
   "description": "用 Tab 接话或续写草稿。支持五种预测模式、独立预测模型和最近 32 个对话的建议恢复。",
   "homepage": "https://github.com/yumejbk-cyber/agy-tab",

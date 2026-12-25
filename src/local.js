@@ -1,6 +1,7 @@
 'use strict';
 const fs=require('node:fs'), path=require('node:path');
-const {Background}=require('./background');
+const {createHash}=require('node:crypto');
+const {Background,validChat}=require('./background');
 const {models}=require('./runtime');
 const defaults={mode:'auto',promptMode:'enhanced',model:'follow',policy:'follow',learn:false,prefix:true,background:false};
 const levels=['low','medium','high','xhigh'];
@@ -131,6 +132,47 @@ class Local {
     this.save();
   }
 }
+// 只保留当前会话曾经可见的用户原话，不把模型生成的解释或建议作为目标写回。
+// 不按主题筛选。窗口前移时保留开头和近况，由模型判断两者的关系。
+class GoalMemory {
+  constructor(){this.chats=new Map()}
+  clear(){this.chats.clear()}
+  before({chat,messages,pastUsers=[]},previous){
+    const identified=validChat(chat);
+    const saved=identified?this.chats.get(chat):null;
+    const current=messages.filter(m=>m.role==='user');
+    const present=new Set(current.map(m=>m.text));
+    const history=new Set(saved?.rows);
+    // 切回对话时页面的采纳标记可能已丢失，记住本进程确认过的采纳稿，避免再当原话收录。
+    const assisted=new Set(saved?.assisted);
+    const mark=text=>createHash('sha256').update(text).digest('hex');
+    for(const m of current)if(m.assisted||m.text===previous){
+      assisted.add(mark(m.text));
+      if(assisted.size>48)assisted.delete(assisted.values().next().value);
+    }
+    const add=text=>{
+      if(!text||text===previous||text.length>900||assisted.has(mark(text))||
+         /https?:\/\/|[a-z]:[\\/]|@\S+\.|密码|密钥|验证码|身份证|银行卡|password|api[_ -]?key|bearer\s|[\w-]{32,}/i.test(text))return;
+      history.delete(text);
+      history.add(text);
+    };
+    for(const text of pastUsers)add(text);
+    for(const m of current){
+      history.delete(m.text);
+      if(assisted.has(mark(m.text)))m.assisted=true;
+      else add(m.text);
+    }
+    const all=[...history];
+    const kept=all.length>48?[...all.slice(0,8),...all.slice(-40)]:all;
+    if(identified){
+      this.chats.delete(chat);
+      this.chats.set(chat,{rows:kept,assisted});
+      if(this.chats.size>32)this.chats.delete(this.chats.keys().next().value);
+    }
+    return kept.filter(s=>!present.has(s)&&s!==previous);
+  }
+}
+
 // 窗口分别管理待处理请求，只共享已完成的建议与各对话上一轮已展示预测（仅内存）。
 class Suggestions {
   constructor(invoke,background=new Background(),items=new Map(),history=new Map()){
@@ -284,4 +326,4 @@ class Latest {
     }finally{this.busy=false}
   }
 }
-module.exports={Local,Latest,Suggestions,filter,forModel,category,label};
+module.exports={Local,Latest,Suggestions,GoalMemory,filter,forModel,category,label};

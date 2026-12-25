@@ -33,9 +33,14 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second,c}){
     'for line in sys.stdin:',
     '    r=json.loads(line)',
     '    assert r["selection"]=={"name":"Gemini Neon","level":"low"} and r["promptMode"] in ("enhanced","natural","plus")',
-    '    if r["promptMode"]=="plus": assert r.get("review")=="第3页图示不连贯" and not r.get("prevSuggestion")',
+    '    if r.get("review"): assert r["promptMode"]=="plus" and r["review"]=="第3页图示不连贯" and not r.get("prevSuggestion")',
+    '    if r["promptMode"]!="plus": assert "pastUsers" not in r',
     '    assert len(r["messages"])>=2',
     '    last=r["messages"][-1]["text"]',
+    '    if last=="检查早期原话":',
+    '        assert r["promptMode"]=="plus" and len(r["messages"])==20',
+    '        assert r["pastUsers"]==["旧问题0","旧问题1"]',
+    '    if last=="缓存已清空": assert "pastUsers" not in r',
     '    if "慢一点" in last: time.sleep(1.5)',
     '    with open("calls","a") as f: f.write("1")',
     '    s=None if "无建议" in last else ("排完啦" if "排队二" in last else ("瞄完啦" if "瞄一眼" in last else ("续盯啦" if "重启续盯" in last else "下一步呢")))',
@@ -227,6 +232,30 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second,c}){
     assert.equal(await ghost(),'','文件建议不应随切换恢复');
     assert.equal(calls(),'11111111');
     console.log('Plus 检查通过，预览不发请求、换轮丢弃、确认一次预测一次、切回不重放');
+    // 超过 20 个节点后，较早用户原话走单独字段，助手回复、代码块与隐藏控件不应混入。
+    await move(third);await pause(300);
+    await run(`(()=>{
+      const anchor=document.querySelector('[data-testid=user-message]');
+      const old=document.createElement('section');old.id='early-turns';
+      for(let i=0;i<11;i++)old.insertAdjacentHTML('beforeend',
+        '<div data-testid="user-message"><div data-testid="user-message-content">旧问题'+i+
+        '<pre>不可见代码</pre><span aria-hidden="true">标记</span></div></div>'+
+        '<div data-testid="agent-response"><div class="leading-relaxed select-text">旧建议'+i+'</div></div>');
+      anchor.before(old);
+      document.querySelector('.leading-relaxed p').textContent='检查早期原话';return true
+    })()`);
+    await focus();await key('/','Slash',1);
+    await waitFor(async()=>await ghost()==='下一步呢','较早的用户原话没有传到预测器');
+    assert.equal(calls().length,9);
+    assert.ok(!JSON.stringify(await run('window.__agyTab.diag()')).includes('旧问题'));
+    await key('.','Period',1);
+    await run('(()=>{const clear='+menu+'.querySelector("#clear-cache");clear.click();clear.click();return true})()');
+    await key('Escape','Escape');await pause(240);
+    await run('document.querySelector("#early-turns").remove();document.querySelector(".leading-relaxed p").textContent="缓存已清空";true');
+    await focus();await key('/','Slash',1);
+    await waitFor(async()=>await ghost()==='下一步呢','清空缓存后仍传入已移出页面的用户原话');
+    assert.equal(calls().length,10);
+    console.log('Plus 回看旧用户原话、清空与单次请求测试通过');
     console.log('真实宿主通过过渡汇报跳过、中途瞄一眼、排队切走降级、无建议清提示、重启续盯与清空缓存检查');
   }finally{await stopHost()}
 }
@@ -483,6 +512,15 @@ async function main(){
       assert.equal(await ghost(),'好的我测测','前段有 planner-response-text 时仍应取末段最终回复并恢复灰字');
       const multiManual=await ask();
       assert.equal(multiManual.messages.at(-1).text,'已修复 host.js 里的边界问题','前台也应取末段并保留文件芯片文本、过滤块级按钮');
+      // 坑1切回恢复回归：按钮文字从「复制」变为「已复制」且新增 aria-hidden 装饰后，切回仍应恢复前台灰字。
+      assert.equal(await cache.deliver(multiManual,'按钮变字也该恢复',true),true);
+      await move(second);await poll();
+      await run(`document.querySelector("[data-testid=agent-response]").innerHTML=
+        '<div data-testid="planner-response-text"><div class="leading-relaxed select-text"><p>收到！我去改一下</p></div></div>'+
+        '<div class="leading-relaxed select-text"><p>正在运行，稍等</p></div>'+
+        '<div class="leading-relaxed select-text"><img alt="图"><ol><li>已修复 <button class="select-none inline-flex">host.js</button> 里的边界问题</li></ol><pre>code</pre><button>已复制</button><span aria-hidden="true">icon</span></div>';true`);
+      await move(first);await poll();
+      assert.equal(await ghost(),'按钮变字也该恢复','代码块按钮汉化/状态变化后切回仍应恢复灰字');
       await key('Escape','Escape');await poll();
       await run('document.querySelector("[data-testid=agent-response]").innerHTML=\'<div class="leading-relaxed select-text"><p>还没实测</p><pre>过滤代码</pre></div>\';true');
       await move(second);await poll();await move(first);await poll();assert.equal(await ghost(),'');

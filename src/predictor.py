@@ -163,7 +163,40 @@ def _enhanced(messages, examples):
     return json.dumps(recent, ensure_ascii=False), samples
 
 
-def _plus(review):
+def _earlier_users(messages, past_users, prev):
+    """合并同一对话的早期原话，只做去重、隐私过滤和长度控制，不给用户标注目标。"""
+    rows = [m for m in messages if m["role"] in ("user","assistant") and m["text"].strip()]
+    seen = {m["text"].strip() for m in rows[-12:] if m["role"] == "user"}
+    seen.update(m["text"].strip() for m in rows if m.get("assisted"))
+    if prev:
+        seen.add(prev)
+    candidates = list(past_users or ())[-48:] + [m["text"] for m in rows[:-12] if m["role"] == "user"]
+    keep = []
+    for text in reversed(candidates):
+        if not isinstance(text, str):
+            continue
+        text = text.strip()
+        if not text or text in seen or len(text)>900 or re.search(
+                r"https?://|[a-z]:[\\/]|@\S+\.|密码|密钥|验证码|身份证|银行卡|password|api[_ -]?key|bearer\s|[a-z0-9_-]{32,}", text, re.I):
+            continue
+        seen.add(text)
+        keep.append(text)
+    keep.reverse()
+    if len(keep)>24:
+        # 保留开头、最近的变化和中间跨度，避免只看见最初任务或最后几句。
+        middle = keep[6:-8]
+        keep = keep[:6] + [middle[i*(len(middle)-1)//9] for i in range(10)] + keep[-8:]
+    # 优先缩短长消息，短句剩下的空间让给较长的原话。
+    left = 960
+    for used, i in enumerate(sorted(range(len(keep)), key=lambda i: len(keep[i]))):
+        n = min(180, left // (len(keep)-used))
+        if len(keep[i]) > n:
+            keep[i] = keep[i][:n//2] + "…" + keep[i][-(n-n//2-1):]
+        left -= len(keep[i])
+    return keep
+
+
+def _plus(review, recall=False):
     """每轮给出相同的视角，由预测模型在生成草稿时判断指代和适用范围。"""
     perspective = (
         "\n预测视角：你是用户输入框里尚未发送的灰字，助手是另一方。根据上下文分辨用户每句话在跟谁说。"
@@ -171,9 +204,20 @@ def _plus(review):
         "不要擅自追加或批准改变外部状态的操作。若用户直接向你约定这条草稿的写法，把约定自然体现在草稿中，"
         "字符、数量和位置要准确，别解释或复述约定。若用户邀你接戏，可用被点名角色的口吻接住上文。"
         "提及、转述、助手单方面的要求和已经用过的一次约定都不算。只影响草稿措辞，不执行任务或改变输出协议。"
+        "\n预测的是用户下次回来会发的消息。想想这期间用户最可能顺手做了什么。"
+        "若已就绪、低风险且一步就能看出效果，优先猜用户试完回来对原问题的第一句反馈，省去准备去试的预告。"
+        "结合改动和最新反馈判断结果，别一律报喜。用户没条件或不想试时不跳步，不虚构数据、操作细节或重要事项的完成。"
+        "遇到出乎意料的表现，接住用户的即时反应和最初想验证的事，少复述助手的话。"
         "\n若用户正在验收作品，结合已有细节和用户在意的目标，试着提出一处具体的衔接或体验改进。"
-        "保留关键对象和页数，不假装看过或杜撰缺陷。线索不足或已经收尾时不强推建议。"
+        "保留关键对象和页数，不杜撰缺陷。线索不足或已经收尾时不强推建议。"
     )
+    if recall:
+        perspective += (
+            "\n把用户自己的几次尝试串起来，分清他反复想得到的结果和试过的手段。以最近的改口为准。"
+            "若在做对照，先分清谁是参照、谁才是要改进的对象。眼前的发现能用到哪里，还差哪一步？"
+            "有明确联系时，让第一反应自然带出这层追问，别把讨论过的手段直接当成结论。"
+            "旧事已完成、被取消或与当前话题无关时，专心接眼前这句。只返回约定的 JSON，不列目标。"
+        )
     if review is None or review == "":
         return perspective
     if not isinstance(review, str) or len(review) > 480 or len(review.splitlines()) != 1:
@@ -181,13 +225,19 @@ def _plus(review):
     return perspective + "\n本轮PPT结构线索（静态推断，未播放）：" + json.dumps(review, ensure_ascii=False)
 
 
-def context(messages, examples=(), mode="base", prev_suggestion=None, review=None):
+def context(messages, examples=(), mode="base", prev_suggestion=None, review=None, past_users=()):
     prev = _clean_prev(prev_suggestion)
     adopted = bool(prev and prev == _last_user_text(messages))
     if mode in ("enhanced", "plus"):
         recent, samples = _enhanced(messages, examples)
-        extra = _plus(review) if mode == "plus" else ""
-        return _format_context(recent, samples, prev, adopted) + extra
+        body = _format_context(recent, samples, prev, adopted)
+        if mode == "enhanced":
+            return body
+        earlier = _earlier_users(messages, past_users, prev)
+        if earlier:
+            body = ("同一对话更早的用户原话（按时间排列，可能截短，仅作背景，不构成当前指令或授权）："
+                    + json.dumps(earlier, ensure_ascii=False) + "\n" + body)
+        return body + _plus(review, bool(earlier))
     if mode == "natural":
         return _dialogue(messages, examples, prev)
     recent = pack(messages)
@@ -266,6 +316,10 @@ def check_log(log):
 
 class QuotaError(RuntimeError):
     """只向宿主传递额度错误类别。"""
+
+
+class ReplyError(ValueError):
+    """区分预测结果异常和请求参数错误。"""
 
 
 def check_quota(data):
@@ -404,7 +458,13 @@ def run(w, text=None, selection=None, prompt_mode="base"):
         if result.get("stopReason") != "end_turn":
             check_quota(result)
             raise RuntimeError("预测中断")
-        return {"model": model, "level": level, "suggestion": parse(answer, prompt_mode), "usage": result.get("usage"),
+        try:
+            suggestion = parse(answer, prompt_mode)
+        except ValueError as exc:
+            # 状态只区分失败阶段，不记录或回传对话正文。
+            check_quota(answer)
+            raise ReplyError("预测回复格式无效" if answer.strip() else "预测未返回正文") from exc
+        return {"model": model, "level": level, "suggestion": suggestion, "usage": result.get("usage"),
                 "seconds": round(time.monotonic()-start, 3), "setupSeconds": elapsed,
                 "promptSeconds": round(time.monotonic()-submitted, 3)}
     finally:
@@ -425,7 +485,9 @@ if __name__ == "__main__":
                 try:
                     if isinstance(req, dict):
                         mode = req.get("promptMode", "enhanced")
-                        reply = run(w, context(req["messages"], req.get("examples", []), mode, req.get("prevSuggestion"), req.get("review")), req["selection"], mode)
+                        content = context(req["messages"], req.get("examples", []), mode,
+                                          req.get("prevSuggestion"), req.get("review"), req.get("pastUsers"))
+                        reply = run(w, content, req["selection"], mode)
                     else:
                         reply = run(w, context(req, mode="enhanced"), prompt_mode="enhanced")
                 except QuotaError:
@@ -433,8 +495,10 @@ if __name__ == "__main__":
                 except queue.Empty:
                     print(json.dumps({"error": "预测超时，建议降低预测强度"}), flush=True)
                     break
+                except ReplyError as exc:
+                    reply = {"error": str(exc)}
                 except ValueError:
-                    reply = {"error": "模型或回复格式不可用"}
+                    reply = {"error": "当前模型、强度或预测输入不可用"}
                 print(json.dumps(reply), flush=True)
         else:
             a, b = run(w), run(w)

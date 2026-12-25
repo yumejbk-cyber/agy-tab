@@ -200,10 +200,51 @@ class Tests(unittest.TestCase):
             suffixes.add(plus[len(base):])
         self.assertEqual(len(suffixes), 1)
 
+    def test_goal_sources(self):
+        recent = [dict(role=role, text=f"{role}{i}") for i in range(6) for role in ("user", "assistant")]
+        rows = [dict(role="user", text="旧想法"), dict(role="assistant", text="助手推荐"),
+                dict(role="user", text="采纳稿", assisted=True), dict(role="assistant", text="收到")] + recent
+        past = ["开头", "采纳稿", "旧想法", "密码 abc", "user1", "早先的灰字", "https://example.com"]
+        prev = "早先的灰字"
+        self.assertEqual(p._earlier_users(rows, past, prev), ["开头", "旧想法"])
+        a = p.context(rows, mode="plus", prev_suggestion=prev, past_users=past)
+        b = p.context(recent, mode="plus", prev_suggestion=prev)
+        self.assertIn("开头", a)
+        self.assertNotIn("助手推荐", a)
+        self.assertNotIn("采纳稿", a)
+        self.assertTrue(a.index("旧想法") < a.index("user1"))
+        self.assertIn(b, a)
+        self.assertNotEqual(a, p.context(rows, mode="plus", prev_suggestion=prev, past_users=[]))
+        for mode in ("enhanced", "base", "natural", "tuned"):
+            self.assertEqual(p.context(rows, mode=mode), p.context(rows, mode=mode, past_users=past))
+
+    def test_goal_budget_and_order(self):
+        past = [str(i).zfill(2) + "原话"*135 for i in range(48)]
+        old = p._earlier_users([], past, None)
+        self.assertEqual(len(old), 24)
+        self.assertLessEqual(sum(map(len,old)), 960)
+        self.assertEqual(old, sorted(old))
+        self.assertTrue(old[0].startswith("00") and old[-1].startswith("47"))
+        self.assertTrue(all(len(s)<=180 for s in old))
+        self.assertEqual(p._earlier_users([], ["原想做短片","改主意了，取消短片"], None),
+                         ["原想做短片","改主意了，取消短片"])
+
     def test_plus_preserves_literal_output(self):
         # 只解析协议，不补后缀、不合并连续标点。
         for draft in [None, "继续吧", "试试~", "试试~~~~~", "⭐⭐换个说法喵～"]:
             self.assertEqual(p.parse(json.dumps({"suggestion": draft}), "plus"), draft)
+
+    def test_plus_feedback_context(self):
+        # 同一条试用邀请，保留决定是否能试的用户原话。程序不向对话追加虚构的体验记录。
+        for user in ("工具栏挡住按钮了", "我晚上才能试", "试过了，按钮还是被挡住"):
+            rows = [dict(role="user", text=user), dict(role="assistant", text="可以缩小窗口看看。")]
+            plain = p.context(rows, mode="enhanced")
+            plus = p.context(rows, mode="plus")
+            self.assertEqual(plus, plain + p._plus(None))
+            self.assertIn(user, plain)
+            self.assertIn("低风险", plus[len(plain):])
+            self.assertNotIn("窗口", plus[len(plain):])
+            self.assertNotIn("试完回来", plain)
 
     def test_prev_suggestion_context(self):
         msgs = [{"role": "user", "text": "那你先测一下"}, {"role": "assistant", "text": "测完了，全绿。"}]
@@ -218,6 +259,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(p.context(msgs, mode=mode, prev_suggestion="非法\n换行"), plain)
 
     def test_mock(self):
+        reply = '{"suggestion":"先测一下"}'
         class Fake:
             def call(self, method, **kw):
                 calls.append(method)
@@ -228,7 +270,7 @@ class Tests(unittest.TestCase):
                             {"id":"thought_level","currentValue":"low"}]}, ""
                 if method == "session/prompt":
                     prompts.append(kw["prompt"][0]["text"])
-                    return {"stopReason":"end_turn"}, '{"suggestion":"先测一下"}'
+                    return {"stopReason":"end_turn"}, reply
         class Log:
             def read_text(self, **kw):
                 return "Advertising available models"
@@ -243,12 +285,22 @@ class Tests(unittest.TestCase):
         self.assertEqual(prompts[0], p.prompt_for("base") + "\n\n对话数据：\n[]")
         self.assertEqual(prompts[1], p.prompt_for("tuned") + "\n\n对话数据：\n[]")
         msgs = [dict(role="user", text="下面的那位，帮我接个梗"), dict(role="assistant", text="等你呢")]
-        content = p.context(msgs, mode="plus")
+        content = p.context(msgs, mode="plus", past_users=["我想听懂这些外语对白"])
+        self.assertIn("我想听懂", content)
         count = calls.count("session/prompt")
         result = p.run((Fake(), ".", Log()), content, prompt_mode="plus")
         self.assertEqual(result["suggestion"], "先测一下")
         self.assertEqual(calls.count("session/prompt"), count + 1)
         self.assertEqual(prompts[-1], p.prompt_for("base") + "\n\n对话数据：\n" + content)
+        for reply, error, label in [("", p.ReplyError, "未返回正文"),
+                                    ("不能回显的对话", p.ReplyError, "格式无效"),
+                                    ("RESOURCE_EXHAUSTED", p.QuotaError, "额度")]:
+            count = calls.count("session/prompt")
+            with self.assertRaisesRegex(error, label) as trapped:
+                p.run((Fake(), ".", Log()), content, prompt_mode="plus")
+            self.assertNotIn("不能回显", str(trapped.exception))
+            self.assertEqual(calls.count("session/prompt"), count + 1)
+            self.assertEqual(calls[-1], "session/close")
 
     def test_isolated_gemini_dir(self):
         with tempfile.TemporaryDirectory() as d:

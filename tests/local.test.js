@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
-const {Local,Latest,Suggestions,filter,forModel}=require('../src/local');
+const {Local,Latest,Suggestions,GoalMemory,filter,forModel}=require('../src/local');
 const {Background}=require('../src/background');
 const {SavedSuggestions}=require('../src/cache');
 function make(t){
@@ -57,6 +57,36 @@ test('预测强度独立切换，原有低强度设置和固定 Sonnet 兼容',t
   assert.deepEqual(forModel(s,'low','Orchestrator (Carbon)'),{name:'Orchestrator (Carbon)',level:undefined});
   fs.writeFileSync(l.file,JSON.stringify({prefs:{model:'未知模型'}}));
   assert.equal(new Local(path.dirname(l.file)).prefs.mode,'off');
+});
+test('Plus 的旧话来自同一会话，前台与后台共享，不混入助手或采纳稿',()=>{
+  const memory=new GoalMemory(),chat='/c/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const user=text=>({role:'user',text}),response={role:'assistant',text:'助手的提议'};
+  const first={chat,pastUsers:['第一件事','密码 abc','同一句'],messages:[
+    user('同一句'),response,user('原来的方向'),response,{...user('采纳过'),assisted:true},user('刚才的灰字'),response]};
+  assert.deepEqual(memory.before(first,'刚才的灰字'),['第一件事']);
+  const later={chat,messages:[user('换一个方向'),response],background:true};
+  assert.deepEqual(memory.before({...later,chat:'/c/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'}),[]);
+  assert.deepEqual(memory.before(later),['第一件事','同一句','原来的方向']);
+  assert.deepEqual(memory.before({...later,pastUsers:['采纳过','刚才的灰字']}),['第一件事','同一句','原来的方向']);
+  memory.clear();
+  assert.deepEqual(memory.before(later),[]);
+  memory.before({...first,chat:undefined});
+  assert.deepEqual(memory.before({...later,chat:undefined}),[]);
+});
+test('Plus 长对话滑窗与一次读入一致，旧记录受会话数和单会话条数约束',()=>{
+  const mem=new GoalMemory(),chat='/c/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const rows=Array.from({length:65},(_,i)=>({role:'user',text:'第'+i+'条'}));
+  for(let n=1;n<rows.length;n++)mem.before({chat,messages:rows.slice(0,n).slice(-10)});
+  const messages=rows.slice(-10);
+  const result=mem.before({chat,messages});
+  const cold=new GoalMemory().before({chat,messages,pastUsers:rows.slice(0,-10).map(r=>r.text)});
+  assert.deepEqual(result,cold);
+  assert.equal(result[0],'第0条');
+  assert.equal(result.at(-1),'第54条');
+  assert.equal(mem.chats.get(chat).rows.length,48);
+  for(let i=0;i<32;i++)mem.before({chat:chat.slice(0,-2)+String(i).padStart(2,'0'),messages});
+  assert.equal(mem.chats.size,32);
+  assert.equal(mem.chats.has(chat),false);
 });
 test('文件线索得到的建议不写缓存和历史',async()=>{
   const cache=new Suggestions(async()=>true);
