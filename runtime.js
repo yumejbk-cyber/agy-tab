@@ -40,6 +40,7 @@ module.exports = function install(owner,wakeName,initial) {
     !!e.closest(view)?.querySelector('[data-streaming=true],[data-is-streaming=true],[data-testid=streaming-response]');
   let manual=false, retries=0, notice, hide, previous='', submitted=0;
   function model(e){
+    if(prefs.model!=='follow')return {name:prefs.model,level:prefs.policy==='follow'?undefined:prefs.policy};
     const root=e.closest(box);
     const button=root.querySelector('[data-testid=model-selector-trigger]');
     const label=button?.getAttribute('aria-label')||'';
@@ -48,7 +49,7 @@ module.exports = function install(owner,wakeName,initial) {
       [...root.querySelectorAll('button')].find(b=>/推理强度|reasoning effort/i.test(b.getAttribute('aria-label')))?.innerText.trim();
     const value=hint?.toLowerCase();
     const level=({'高':'high','中':'medium','低':'low','极高':'xhigh','超高':'xhigh','extra high':'xhigh',extra:'xhigh'})[value]||value;
-    return {name,level};
+    return {name,level:prefs.policy==='follow'?level:prefs.policy};
   }
   function align(node,small=false){
     const s=getComputedStyle(current);
@@ -146,7 +147,8 @@ module.exports = function install(owner,wakeName,initial) {
       return [s.length,a,b].join('.');
     }).join('/');
   }
-  let prefs={mode:'auto',promptMode:'base',policy:'follow',prefix:true,learn:false,background:false,...initial?.prefs};
+  const models=initial?.models||install.models||{};
+  let prefs={mode:'auto',promptMode:'base',model:'follow',policy:'follow',prefix:true,learn:false,background:false,...initial?.prefs};
   const background=()=>prefs.mode==='auto'&&prefs.background;
   const chat=()=>location.pathname.replace(/\/$/,'');
   let data=initial||{count:0,stats:[],rev:0},outbox=[],waker,wakeDue,closed=false;
@@ -162,11 +164,13 @@ module.exports = function install(owner,wakeName,initial) {
   function emit(event){outbox.push(event);wake()}
   function sync(next){
     if(next.rev<data.rev)return;
+    const reset=next.cacheRev!==data.cacheRev;
     data=next;
-    const change=prefs.mode!==next.prefs.mode||prefs.policy!==next.prefs.policy||prefs.learn!==next.prefs.learn||
+    const change=reset||prefs.mode!==next.prefs.mode||prefs.policy!==next.prefs.policy||prefs.learn!==next.prefs.learn||
+      prefs.model!==(next.prefs.model||'follow')||
       !!prefs.background!==!!next.prefs.background||
       prefs.promptMode!==(next.prefs.promptMode||'base');
-    prefs={promptMode:'base',...next.prefs};
+    prefs={model:'follow',promptMode:'base',...next.prefs};
     if(change){cancel();submitted=0}
     if(!prefs.learn||prefs.mode==='off'){hand=false;if(sent)sent.learn=false}
     if(panel && section==='stats')paint();
@@ -334,7 +338,7 @@ module.exports = function install(owner,wakeName,initial) {
   }
   function resume(){
     if(!candidate||!current||path!==location.href)return;
-    if(candidate.until<=Date.now()||candidate.waitUntil<=Date.now())return cancel();
+    if(candidate.waitUntil<=Date.now())return cancel();
     if(!visible(current)||running(current))return;
     const sources=[],rows=messages(current,true,sources);
     // 路由常在正文、模型按钮之前更新。短暂等待正确的内容，期间不显示、不发请求。
@@ -580,10 +584,17 @@ module.exports = function install(owner,wakeName,initial) {
     if(!root||section!=='prefs')return;
     for(const b of root.querySelectorAll('[data-mode]'))b.setAttribute('aria-pressed',b.dataset.mode===prefs.mode);
     for(const b of root.querySelectorAll('[data-switch]'))b.setAttribute('aria-checked',!!prefs[b.dataset.switch]);
-    const fixed=prefs.policy==='sonnet',level=root.querySelector('#level');
-    root.querySelector('#model').value=fixed?'sonnet':'follow';
-    level.value=fixed?'low':prefs.policy;
-    level.disabled=fixed;
+    const level=root.querySelector('#level'),choices=models[prefs.model];
+    root.querySelector('#model').value=prefs.model;
+    const labels={follow:choices?'模型默认':'跟随主对话',low:'低',medium:'中',high:'高',xhigh:'超高'};
+    const values=!choices?Object.keys(labels):choices.length?choices:['follow'];
+    if(level.dataset.model!==prefs.model){
+      level.replaceChildren(...values.map(v=>new Option(labels[v],v)));
+      level.dataset.model=prefs.model;
+    }
+    level.value=prefs.policy;
+    level.disabled=values.length===1;
+    root.querySelector('.cache-note').textContent=data.cacheError?'当前仅用内存，无法保存到本机':'最近 32 个对话 · 本机加密保存';
     root.querySelector('[data-switch=background]').disabled=prefs.mode!=='auto';
     root.querySelector('#prompt').value=prefs.promptMode;
     root.querySelector('#prompt-note').textContent=(data.customPrompt?'本机底稿':'内置中文底稿')+
@@ -594,16 +605,19 @@ module.exports = function install(owner,wakeName,initial) {
   function change(key,value){
     if(prefs[key]===value)return;
     prefs[key]=value;
+    if(key==='model'){
+      const choices=models[value];
+      if(choices&&!choices.includes(prefs.policy))prefs.policy=choices[0]||'follow';
+    }
     if(key!=='prefix'){cancel();submitted=0}
     if(key==='learn'||value==='off'){hand=false;if(sent)sent.learn=false}
     if(key==='prefix')restore();
     emit({type:'settings',key,value});refresh();
   }
-  function clearButton(type){
-    const b=root.querySelector('footer button');
+  function clearButton(type,b=root.querySelector('footer button')){
     b.onclick=()=>{
       if(b.dataset.confirm==='yes'){
-        if(type==='clearSamples')cancel();
+        if(type==='clearSamples'||type==='clearCache')cancel();
         emit({type});b.disabled=true;b.textContent='已清空';
       }else{
         const old=b.textContent;b.textContent='确认清空？';b.dataset.confirm='yes';
@@ -616,9 +630,9 @@ module.exports = function install(owner,wakeName,initial) {
     for(const b of root.querySelectorAll('[data-section]'))b.setAttribute('aria-pressed',b.dataset.section===section);
     if(section==='prefs'){
       main.innerHTML=`<div class="mode" role="group" aria-label="预测方式"><button data-mode="auto">自动</button><button data-mode="manual">仅手动</button><button data-mode="off">暂停</button></div>
-        <div class="line"><label for="model">预测模型</label><select id="model"><option value="follow">跟随当前模型</option><option value="sonnet">固定 Sonnet 5.5 低</option></select></div>
-        <div class="line"><label for="level">预测强度</label><select id="level"><option value="follow">跟随主对话</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="xhigh">超高</option></select></div>
-        <p>只调预测，主对话不变。可用档位取决于模型。</p>
+        <div class="line"><label for="model">预测模型</label><select id="model"><option value="follow">跟随当前模型</option></select></div>
+        <div class="line"><label for="level">预测强度</label><select id="level"></select></div>
+        <p>仅用于预测，不改变主对话。不可用时停止请求。</p>
         <div class="line"><label for="prompt">预测提示词</label><select id="prompt" aria-describedby="prompt-note"><option value="base">原句版</option><option value="tuned">调整版</option></select></div>
         <p id="prompt-note"></p>
         <div class="switchrow"><span>后台预测</span><button class="switch" role="switch" data-switch="background" aria-label="后台预测" aria-describedby="background-note"></button></div>
@@ -627,13 +641,16 @@ module.exports = function install(owner,wakeName,initial) {
         <p>空输入框按 Alt + / 重新预测，Esc 丢弃建议。</p>
         <div class="note"><div class="switchrow"><span>跨会话语气库</span><button class="switch" role="switch" data-switch="learn" aria-label="跨会话语气库"></button></div>
         <p>仅收录手打并发送的短句，跳过粘贴和 Tab 改写。开启后，预测时最多发送 3 条给所选模型。关闭后保留本地样本。</p></div>
-        <footer><span class="count"></span><button>清空语气库</button></footer>`;
+        <footer><span class="count"></span><button>清空语气库</button></footer>
+        <footer class="note"><span class="cache-note"></span><button id="clear-cache">清空预测缓存</button></footer>`;
       for(const b of main.querySelectorAll('[data-mode]'))b.onclick=()=>change('mode',b.dataset.mode);
       for(const b of main.querySelectorAll('[data-switch]'))b.onclick=()=>change(b.dataset.switch,!prefs[b.dataset.switch]);
       main.querySelector('#prompt').onchange=ev=>change('promptMode',ev.target.value);
-      main.querySelector('#model').onchange=ev=>change('policy',ev.target.value);
+      const select=main.querySelector('#model');
+      for(const name of Object.keys(models))select.add(new Option(name,name));
+      select.onchange=ev=>change('model',ev.target.value);
       main.querySelector('#level').onchange=ev=>change('policy',ev.target.value);
-      clearButton('clearSamples');refresh();
+      clearButton('clearSamples');clearButton('clearCache',main.querySelector('#clear-cache'));refresh();
     }else{
       const list=data.stats;
       const sum=k=>list.reduce((a,b)=>a+b[k],0);
@@ -690,4 +707,10 @@ module.exports = function install(owner,wakeName,initial) {
   }
   wake();
   return !!document.querySelector(editor);
+};
+// 桌面面板和离线演示共用这份候选表。实际请求前还须通过当前账号的 ACP 能力校验。
+const four=['low','medium','high','xhigh'],three=['low','medium','high'];
+module.exports.models={
+  'Gemini Neon':four,'Gemini Carbon':three,'Gemini Helium':four,'Gemini Hydrogen':four,
+  'Claude Sonnet 5.5':three,'Claude Opus 5.5':three,'Orchestrator (Neon)':[],'Orchestrator (Carbon)':[]
 };

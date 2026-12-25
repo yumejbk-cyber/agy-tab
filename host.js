@@ -5,12 +5,13 @@ const {randomUUID}=require('node:crypto');
 const {discover,connect,inWorkbench}=require('./cdp');
 const install=require('./runtime');
 const {Local,Latest,Suggestions,forModel}=require('./local');
+const {SavedSuggestions}=require('./cache');
 const dir=path.join(os.homedir(),'.gemini','antigravity','plugin_data','agy-tab');
 fs.mkdirSync(dir,{recursive:true});
 const local=new Local(dir),limits=new Map();
 const background=()=>local.prefs.background&&local.prefs.mode==='auto';
 function snapshot(){
-  return {...local.public(),customPrompt:fs.existsSync(path.join(__dirname,'codex-5.3.txt'))};
+  return {...local.public(),cacheError:saved.failed,customPrompt:fs.existsSync(path.join(__dirname,'codex-5.3.txt'))};
 }
 let idle;
 const lock=path.join(dir,'running'),state=path.join(dir,'status.json');
@@ -34,6 +35,7 @@ if(fs.existsSync(lock)){
   fs.unlinkSync(lock);
 }
 fs.writeFileSync(lock,String(process.pid),{flag:'wx'});
+const saved=new SavedSuggestions(dir,local);
 function owns(){try{return fs.readFileSync(lock,'utf8')===String(process.pid)}catch{return false}}
 function fail(proc){
   if(proc!==child)return;
@@ -92,7 +94,8 @@ async function runJob({page,req}){
   const {id,messages,selection,trigger}=req;
   if(closing||page.c.closed)return;
   if(req.chat&&page.cache.inflight.get(req.chat)!==id)return;
-  const actual=forModel(selection,process.argv.includes('--test-sonnet-low')?'sonnet':local.prefs.policy);
+  const actual=process.argv.includes('--test-sonnet-low')?{name:'Claude Sonnet 5.5',level:'low'}:
+    forModel(selection,local.prefs.policy,local.prefs.model);
   const key=actual.name;
   const limit=limits.get(key);
   if(limit?.until>Date.now() && trigger!=='手动'){
@@ -159,10 +162,11 @@ async function poll(page){
       const before=local.rev;
       for(const e of r.events){
         if(['forget','watch','unwatch'].includes(e.type))continue;
-        if(e.type==='clearSamples'||(e.type==='settings'&&e.key!=='prefix')){
+        if(e.type==='clearCache'||e.type==='clearSamples'||(e.type==='settings'&&e.key!=='prefix')){
           for(const other of pages.values())other.cache.clear();
         }
         local.update(e);
+        if(e.type==='clearStats')saved.changed();
       }
       if(local.rev!==before)sync();
     }
@@ -193,7 +197,7 @@ async function main(){
           const c=await connect(t);
           pages.set(t.socket,{t,c});
           const page=pages.get(t.socket);
-          page.cache=new Suggestions((fn,...args)=>invoke(page,fn,...args));
+          page.cache=new Suggestions((fn,...args)=>invoke(page,fn,...args),undefined,saved);
           c.on('close',()=>pages.delete(t.socket));
           page.wake='__agtWake'+randomUUID().replaceAll('-','');
           c.on('Runtime.bindingCalled',({name})=>{
@@ -206,10 +210,7 @@ async function main(){
     }
     if(pages.size)lastSeen=Date.now();
     else if(Date.now()-lastSeen>90000)break;
-    for(const page of pages.values()){
-      page.cache.prune();
-      void poll(page);
-    }
+    for(const page of pages.values())void poll(page);
     await delay(2200);
   }
   closing=true;
@@ -218,6 +219,7 @@ async function main(){
     finally{page.c.close()}
   }));
   clearTimeout(idle);child?.stdin.end();
+  await saved.flush();
   if(owns())fs.unlinkSync(lock);
   report('已停止');
 }

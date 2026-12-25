@@ -18,19 +18,25 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second}){
   const logs=path.join(home,'.gemini','antigravity','brain',first.split('/').at(-1),'.system_generated','logs');
   for(const dir of [app,data,logs])fs.mkdirSync(dir,{recursive:true});
   fs.copyFileSync(path.join(temp,'DevToolsActivePort'),path.join(app,'DevToolsActivePort'));
-  for(const f of ['host.js','local.js','runtime.js','cdp.js','background.js'])fs.copyFileSync(path.join(__dirname,f),path.join(home,f));
-  fs.writeFileSync(path.join(data,'preferences.json'),JSON.stringify({prefs:{background:true,policy:'low'}}));
+  for(const f of ['host.js','local.js','runtime.js','cdp.js','background.js','cache.js','protect.py'])fs.copyFileSync(path.join(__dirname,f),path.join(home,f));
+  fs.writeFileSync(path.join(data,'preferences.json'),JSON.stringify({prefs:{background:true,model:'Gemini Neon',policy:'low'}}));
   fs.writeFileSync(path.join(home,'predictor.py'),[
     'import json,sys',
     'for line in sys.stdin:',
     '    r=json.loads(line)',
-    '    assert r["selection"]["level"]=="low" and r["promptMode"]=="base"',
+    '    assert r["selection"]=={"name":"Gemini Neon","level":"low"} and r["promptMode"]=="base"',
     '    assert len(r["messages"])==2',
     '    with open("calls","a") as f: f.write("1")',
     '    print(json.dumps({"suggestion":"下一步呢"}),flush=True)'
   ].join('\n'));
-  const child=spawn(process.execPath,['-e','if(require("node:os").homedir()!==process.cwd())process.exit(2);require("./host")'],
+  const startHost=()=>spawn(process.execPath,['-e','if(require("node:os").homedir()!==process.cwd())process.exit(2);require("./host")'],
     {cwd:home,env:{...process.env,APPDATA:home,LOCALAPPDATA:home,USERPROFILE:home,HOME:home},windowsHide:true,stdio:'ignore'});
+  let child=startHost();
+  async function stopHost(){
+    fs.rmSync(path.join(data,'running'),{force:true});
+    for(let i=0;i<50&&child.exitCode===null;i++)await pause(80);
+    if(child.exitCode===null)child.kill();
+  }
   const waitFor=async(fn,reason)=>{
     for(let i=0;i<100;i++){
       if(await fn())return;
@@ -60,12 +66,25 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second}){
     await move(first);await waitFor(async()=>await ghost()==='下一步呢','第二次切回未命中');
     await waitFor(()=>Object.values(JSON.parse(fs.readFileSync(path.join(data,'preferences.json'),'utf8')).stats||{})[0]?.shown===1,'采纳统计未更新');
     assert.equal(calls(),'1');
-    console.log('独立宿主通过发送后切走、后台取最终答复、原句低强度、切回两次，仅模拟预测 1 次、展示计数 1 次');
-  }finally{
-    fs.rmSync(path.join(data,'running'),{force:true});
-    for(let i=0;i<35&&child.exitCode===null;i++)await pause(80);
-    if(child.exitCode===null)child.kill();
-  }
+    await stopHost();
+    assert.equal(await ghost(),'');
+    assert.ok(fs.existsSync(path.join(data,'suggestions.bin')));
+    child=startHost();
+    await waitFor(async()=>await ghost()==='下一步呢','重启后没有命中加密缓存');
+    await pause(150);
+    assert.equal(calls(),'1');
+    const stats=JSON.parse(fs.readFileSync(path.join(data,'preferences.json'),'utf8')).stats;
+    assert.equal(stats['Gemini Neon · 低'].shown,1);
+    assert.equal(stats['Gemini Neon · 低'].calls,1);
+    await focus();await key('.','Period',1);
+    assert.deepEqual(await run('Array.from(document.querySelector("#agy-tab-settings").shadowRoot.querySelectorAll("select"),s=>s.value)'),['Gemini Neon','low','base']);
+    await run('const clearSaved=document.querySelector("#agy-tab-settings").shadowRoot.querySelector("#clear-cache");clearSaved.click();clearSaved.click();true');
+    await waitFor(()=>!fs.existsSync(path.join(data,'suggestions.bin')),'清空操作未生效');
+    await key('Escape','Escape');
+    await move(second);await pause(120);await move(first);await pause(200);
+    assert.equal(await ghost(),'');assert.equal(calls(),'1');
+    console.log('主对话 Claude，用 Gemini Neon 低在后台模拟预测，切回两次并重启，调用 1 次、展示计数 1 次，清空后不再出现');
+  }finally{await stopHost()}
 }
 async function main(){
   let c;
@@ -85,7 +104,7 @@ async function main(){
     await c.call('Page.navigate',{url:require('node:url').pathToFileURL(path.join(temp,'sample.html')).href});
     await pause(300);
     const prefs={mode:'manual',policy:'follow',learn:true,prefix:true};
-    await run('('+install.toString()+')("lab",null,'+JSON.stringify({rev:1,prefs,count:0,stats:[]})+')');
+    await run('('+install.toString()+')("lab",null,'+JSON.stringify({rev:1,prefs,models:install.models,count:0,stats:[]})+')');
     await run(`window.e=document.querySelector('[contenteditable]');window.t=window.__agyTab;t.tick();e.focus();
       window.commit=()=>{
         let next=document.createElement('div');next.dataset.testid='user-message';
@@ -123,7 +142,9 @@ async function main(){
       const res=await c.call('Page.captureScreenshot',{format:'png',clip});
       fs.writeFileSync(path.join(preview,name+'.png'),Buffer.from(res.data,'base64'));
     }
-    await run("document.querySelectorAll('[data-testid=user-message],[data-testid=agent-response]').forEach(n=>n.style.visibility='hidden');menu().querySelector('[data-mode=auto]').click();menu().querySelector('[data-switch=learn]').click()");
+    await run("document.querySelectorAll('[data-testid=user-message],[data-testid=agent-response]').forEach(n=>n.style.visibility='hidden');menu().querySelector('[data-mode=auto]').click();menu().querySelector('[data-switch=learn]').click();const pick=menu().querySelector('#model');pick.value='Gemini Neon';pick.dispatchEvent(new Event('change'))");
+    assert.equal(await run("menu().querySelector('#model').value"),'Gemini Neon');
+    assert.equal(await run("menu().querySelector('#level').value"),'low');
     await capture('dark');
     await run("menu().querySelector('[data-section=stats]').click();menu().querySelector('section').classList.add('light');document.body.style.background='#eff2ef'");
     await run('t.sync('+JSON.stringify({rev:2,prefs,count:1,stats:[{name:'Claude Sonnet 5.5 · 低',calls:18,shown:16,direct:7,edited:2,saved:108,seconds:110},{name:'Gemini Neon · 低',calls:8,shown:7,direct:2,edited:1,saved:48,seconds:37}]})+')');

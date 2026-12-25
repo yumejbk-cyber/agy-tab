@@ -53,6 +53,15 @@ class Tests(unittest.TestCase):
                 p.check_quota(error)
         p.check_quota({"message":"普通错误"})
 
+    def test_fixed_model(self):
+        session = {"configOptions": [{"id": "model", "options": [
+            {"name": "Gemini Neon", "value": "neon"}, {"name": "Claude Sonnet 5.5", "value": "sonnet"}]}],
+            "models": {"availableModels": [{"modelId": "neon-low"}, {"modelId": "sonnet-high"}]}}
+        self.assertEqual(p.resolve_model(session, {"name": "Gemini Neon", "level": "low"}), ("neon", "low"))
+        for name in ("Gemini Neon", "未开通的模型"):
+            with self.assertRaises(ValueError):
+                p.resolve_model(session, {"name": name, "level": "high"})
+
     def test_answer(self):
         self.assertIsNone(p.parse('{"suggestion":null}'))
         self.assertEqual(p.parse('{"suggestion":"先测一下"}'), "先测一下")

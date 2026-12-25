@@ -1,9 +1,10 @@
 'use strict';
 const fs=require('node:fs'), path=require('node:path');
 const {Background}=require('./background');
-const defaults={mode:'auto',promptMode:'base',policy:'follow',learn:false,prefix:true,background:false};
+const {models}=require('./runtime');
+const defaults={mode:'auto',promptMode:'base',model:'follow',policy:'follow',learn:false,prefix:true,background:false};
 const levels=['low','medium','high','xhigh'];
-const allowed={promptMode:['base','tuned'],mode:['auto','manual','off'],policy:['follow',...levels,'sonnet'],learn:[true,false],prefix:[true,false],background:[true,false]};
+const allowed={promptMode:['base','tuned'],mode:['auto','manual','off'],model:['follow',...Object.keys(models)],policy:['follow',...levels],learn:[true,false],prefix:[true,false],background:[true,false]};
 function filter(text){
   // 仅收短口语，尽量排除地址、账号、编号、项目路径、链接和凭据。
   return typeof text==='string' && text.length>=2 && text.length<=48 &&
@@ -18,8 +19,12 @@ function category(s){
   if(/完成|成功|做好|已改|交付/.test(s))return '完成';
   return '普通';
 }
-function forModel(s,policy){
-  if(policy==='sonnet')return {name:'Claude Sonnet 5.5',level:'low'};
+function forModel(s,policy,model='follow'){
+  if(model!=='follow'){
+    const choices=models[model];
+    if(!choices)throw new Error('未知预测模型');
+    return {name:model,level:choices.includes(policy)?policy:choices[0]};
+  }
   return {name:s.name,level:levels.includes(policy)?policy:s.level};
 }
 const label=s=>s.name+(s.level?' · '+({low:'低',medium:'中',high:'高',xhigh:'极高'}[s.level]||s.level):'');
@@ -31,9 +36,16 @@ class Local {
     try{value=JSON.parse(fs.readFileSync(this.file,'utf8'))}catch{}
     this.prefs={...defaults};
     for(const k of Object.keys(allowed))if(allowed[k].includes(value?.prefs?.[k]))this.prefs[k]=value.prefs[k];
+    if(value?.prefs?.policy==='sonnet')Object.assign(this.prefs,{model:'Claude Sonnet 5.5',policy:'low'});
+    if(value?.prefs?.model&&!allowed.model.includes(value.prefs.model))this.prefs.mode='off';
+    this.normalize();
     this.samples=Array.isArray(value?.samples)?value.samples.filter(x=>filter(x?.text)).slice(-60):[];
     this.stats=new Map(Object.entries(value?.stats||{}));
-    this.rev=1;
+    this.rev=1;this.cacheRev=0;
+  }
+  normalize(){
+    const choices=models[this.prefs.model];
+    if(choices&&!choices.includes(this.prefs.policy))this.prefs.policy=choices[0]||'follow';
   }
   save(){
     const tmp=this.file+'.tmp';
@@ -42,7 +54,7 @@ class Local {
     this.rev++;
   }
   public(){
-    return {rev:this.rev,prefs:{...this.prefs},count:this.samples.length,stats:[...this.stats].map(([name,s])=>({name,...s}))};
+    return {rev:this.rev,cacheRev:this.cacheRev,models,prefs:{...this.prefs},count:this.samples.length,stats:[...this.stats].map(([name,s])=>({name,...s}))};
   }
   sample(text,topic){
     if(this.prefs.mode==='off'||!this.prefs.learn||!filter(text))return;
@@ -68,6 +80,9 @@ class Local {
   update(e){
     if(e.type==='settings' && Object.hasOwn(allowed,e.key) && allowed[e.key].includes(e.value)){
       this.prefs[e.key]=e.value;
+      this.normalize();
+    }else if(e.type==='clearCache'){
+      this.cacheRev++;this.rev++;return;
     }else if(e.type==='clearSamples'){
       this.samples=[];
     }else if(e.type==='clearStats'){
@@ -88,23 +103,18 @@ class Local {
     this.save();
   }
 }
-// 每条工作台连接独立持有。只在内存里保留建议和校验信息，不写入 Local。
+// 窗口分别管理待处理请求，只共享已完成的建议。
 class Suggestions {
-  constructor(invoke,background=new Background()){
-    this.items=new Map();this.invoke=invoke;this.background=background;
+  constructor(invoke,background=new Background(),items=new Map()){
+    this.items=items;this.invoke=invoke;this.background=background;
     this.inflight=new Map();this.chat=null;this.visit=null;
   }
   clear(){this.items.clear();this.inflight.clear();this.background.jobs.clear()}
-  prune(){
-    const now=Date.now();
-    for(const [chat,item] of this.items)if(item.until<=now)this.items.delete(chat);
-  }
   save(chat,req,text,shown){
     if(!chat||!text||!req.turn)return;
-    this.prune();
     this.items.delete(chat);
     this.items.set(chat,{id:req.id,turn:req.turn,model:JSON.stringify(req.selection),background:!!req.background,
-      text,shown,until:Date.now()+60*60*1000});
+      text,shown});
     if(this.items.size>32)this.items.delete(this.items.keys().next().value);
   }
   update(event,enabled){
@@ -124,14 +134,13 @@ class Suggestions {
     for(const [chat,item] of this.items){
       if(item.id!==event.id)continue;
       if(event.type==='forget')this.items.delete(chat);
-      else item.shown=true;
+      else if(!item.shown){item.shown=true;this.items.changed?.()}
       break;
     }
   }
   get(chat){
-    this.prune();
     const item=this.items.get(chat);
-    if(item){
+    if(item&&[...this.items.keys()].at(-1)!==chat){
       this.items.delete(chat);
       this.items.set(chat,item);
     }

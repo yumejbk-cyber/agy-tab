@@ -3,6 +3,7 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {Local,Latest,Suggestions,filter,forModel}=require('./local');
 const {Background}=require('./background');
+const {SavedSuggestions}=require('./cache');
 function make(t){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tab-unit-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
@@ -44,7 +45,17 @@ test('预测强度独立切换，原有低强度设置和固定 Sonnet 兼容',t
     assert.deepEqual(forModel(s,level),{name:s.name,level});
     assert.equal(s.level,'high');
   }
-  assert.deepEqual(forModel(s,'sonnet'),{name:'Claude Sonnet 5.5',level:'low'});
+  fs.writeFileSync(l.file,JSON.stringify({prefs:{policy:'sonnet'}}));
+  const legacy=new Local(path.dirname(l.file));
+  assert.deepEqual(forModel(s,legacy.prefs.policy,legacy.prefs.model),{name:'Claude Sonnet 5.5',level:'low'});
+  l.update({type:'settings',key:'model',value:'Gemini Carbon'});
+  assert.equal(l.prefs.policy,'low');
+  l.update({type:'settings',key:'model',value:'Gemini Neon'});
+  const fresh=new Local(path.dirname(l.file));
+  assert.deepEqual(forModel({name:'Claude Opus 5.5',level:'high'},fresh.prefs.policy,fresh.prefs.model),{name:'Gemini Neon',level:'low'});
+  assert.deepEqual(forModel(s,'low','Orchestrator (Carbon)'),{name:'Orchestrator (Carbon)',level:undefined});
+  fs.writeFileSync(l.file,JSON.stringify({prefs:{model:'未知模型'}}));
+  assert.equal(new Local(path.dirname(l.file)).prefs.mode,'off');
 });
 test('默认使用原句版，保留用户保存的调整版，忽略未知选项',t=>{
   const l=make(t);
@@ -54,20 +65,53 @@ test('默认使用原句版，保留用户保存的调整版，忽略未知选�
   assert.equal(new Local(path.dirname(l.file)).prefs.promptMode,'tuned');
   assert.equal(l.prefs.policy,'follow');
 });
-test('每个窗口最多 32 条，按访问淘汰，一小时过期，读取不续期',t=>{
-  const cache=new Suggestions(),other=new Suggestions();
-  const start=Date.now();
-  let now=start;
-  t.mock.method(Date,'now',()=>now);
-  const save=id=>cache.save('c'+id,{id,turn:'本轮',selection:{name:'测试'}},'建议'+id,true);
-  for(let i=0;i<32;i++)save(i);
-  assert.equal(other.get('c0'),undefined);
-  assert.equal(cache.get('c0').text,'建议0');
+test('全局 32 条按访问淘汰，跨重启和一年仍可恢复，统计去重，清空后不回写',async t=>{
+  const l=make(t),dir=path.dirname(l.file);
+  const disk=new SavedSuggestions(dir,l),cache=new Suggestions(null,undefined,disk);
+  const other=new Suggestions(null,undefined,disk);
+  const chat=n=>'/c/01234567-aaaa-bbbb-cccc-'+String(n).padStart(12,'0');
+  const selection={name:'Gemini Neon',level:'low'},text='私有预测内容'.repeat(40);
+  const save=n=>{
+    const id='预测编号-'+n;
+    l.record(id,selection,1);l.update({type:'shown',id});
+    cache.save(chat(n),{id,turn:'123.456/789.012',selection},text,true);
+  };
+  for(let n=0;n<32;n++)save(n);
+  assert.equal(other.get(chat(0)).text,text);
   save(32);
-  assert.equal(cache.get('c1'),undefined);
-  now+=3599999;assert.ok(cache.get('c0'));
-  now+=1;assert.equal(cache.get('c0'),undefined);
-  assert.equal(cache.items.size,0);
+  assert.equal(disk.get(chat(1)),undefined);
+  await disk.flush();
+  assert.equal(disk.failed,false);
+  const bytes=fs.readFileSync(disk.file);
+  assert.ok(!bytes.includes('私有预测内容')&&!bytes.includes(chat(0)));
+  const nextYear=Date.now()+366*86400000;
+  t.mock.method(Date,'now',()=>nextYear);
+  const fresh=new Local(dir),loaded=new SavedSuggestions(dir,fresh);
+  assert.equal(loaded.size,32);assert.equal(loaded.get(chat(0)).text,text);
+  assert.equal(loaded.get(chat(1)),undefined);
+  const id=loaded.get(chat(0)).id;
+  fresh.update({type:'shown',id});fresh.update({type:'direct',id,saved:3});
+  assert.equal(fresh.public().stats[0].shown,33);
+  assert.equal(fresh.public().stats[0].direct,1);
+  loaded.changed();const writing=loaded.flush();loaded.clear();await writing;
+  assert.ok(!fs.existsSync(disk.file));assert.equal(new SavedSuggestions(dir,fresh).size,0);
+  console.log('32 条各 240 字的加密缓存大小',bytes.length,'字节');
+});
+test('损坏的缓存不影响启动，配置不一致时不重放，丢弃操作可持久保存',async t=>{
+  const l=make(t),dir=path.dirname(l.file);
+  const file=path.join(dir,'suggestions.bin');
+  fs.writeFileSync(file,'损坏的缓存');
+  const saved=new SavedSuggestions(dir,l);
+  assert.equal(saved.size,0);assert.ok(saved.failed);
+  const cache=new Suggestions(null,undefined,saved),chat='/c/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const put=()=>cache.save(chat,{id:'a',turn:'b',selection:{name:'当前模型'}},'草稿',false);
+  put();await saved.flush();
+  assert.equal(new SavedSuggestions(dir,l).size,1);
+  cache.update({type:'forget',id:'a'});await saved.flush();
+  assert.equal(new SavedSuggestions(dir,l).size,0);
+  put();await saved.flush();
+  l.update({type:'settings',key:'model',value:'Gemini Neon'});
+  assert.equal(new SavedSuggestions(dir,l).size,0);
 });
 test('执行期间只保留最后一项',async()=>{
   let release;const delay=new Promise(r=>release=r),calls=[],skipped=[];

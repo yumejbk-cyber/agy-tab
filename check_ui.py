@@ -79,8 +79,12 @@ ok(level.value==='follow'&&!level.disabled);
 for(const v of ['low','medium','high','xhigh']){
  select(level,v);ok(t.collect().events.some(x=>x.key==='policy'&&x.value===v)&&model.value==='follow');
 }
-select(model,'sonnet');ok(level.value==='low'&&level.disabled);
+select(model,'Claude Sonnet 5.5');ok(level.value==='low'&&!level.disabled&&level.options.length===3);
+select(model,'Gemini Neon');ok(level.value==='low'&&level.options.length===4);
+select(model,'Orchestrator (Neon)');ok(level.disabled&&level.options.length===1);
 select(model,'follow');ok(level.value==='follow'&&!level.disabled);
+menu().querySelector('#clear-cache').click();ok(!t.collect().events.some(x=>x.type==='clearCache'));
+menu().querySelector('#clear-cache').click();ok(t.collect().events.some(x=>x.type==='clearCache'));
 menu().querySelector('[data-mode=manual]').click();key('Escape');ok(!menu());
 b.append(stop);t.tick();stop.remove();t.tick();now+=3000;ok(!t.tick());
 id=ask();t.show(id,'试一下');ok(!!ghost());key('Escape');
@@ -100,4 +104,4 @@ with tempfile.TemporaryDirectory() as d:
     proc=subprocess.run([r'C:\Program Files\Google\Chrome\Application\chrome.exe','--headless','--disable-gpu','--no-first-run','--disable-background-networking','--user-data-dir='+d+'/edge','--dump-dom',f.as_uri()],capture_output=True,timeout=25,creationflags=subprocess.CREATE_NO_WINDOW)
     out=proc.stdout.decode('utf8')
     print(out.split('<title>')[-1].split('</title>')[0])
-    assert '<title>通过76</title>' in out
+    assert '<title>通过80</title>' in out

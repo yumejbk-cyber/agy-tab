@@ -5,7 +5,7 @@ import json
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
-FILES = """plugin.json logo.svg mcp_config.json mcp-host.js cdp.js host.js local.js runtime.js background.js
+FILES = """plugin.json logo.svg mcp_config.json mcp-host.js cdp.js host.js local.js runtime.js background.js cache.js protect.py
 predictor.py prompt.txt adjustments.txt worker/.agents/agents/tab-predict.md start.ps1 stop.ps1
 check_ui.py test_predictor.py local.test.js integration.test.js demo.html
 README.md TESTING.md docs/demo.png docs/dark.png docs/light.png""".split()
