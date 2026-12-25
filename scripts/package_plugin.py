@@ -8,9 +8,9 @@ ROOT = Path(__file__).resolve().parent.parent
 FILES = """plugin.json mcp_config.json README.md
 assets/logo.svg
 src/mcp-host.js src/cdp.js src/host.js src/local.js src/runtime.js src/background.js src/cache.js src/protect.py src/predictor.py
-prompts/prompt.txt prompts/adjustments.txt prompts/worker/.agents/agents/tab-predict.md
+prompts/prompt.txt prompts/adjustments.txt prompts/natural.txt prompts/worker/.agents/agents/tab-predict.md
 scripts/start.ps1 scripts/stop.ps1
-tests/check_ui.py tests/test_predictor.py tests/local.test.js tests/integration.test.js
+tests/check_ui.py tests/compare_modes.py tests/test_predictor.py tests/local.test.js tests/integration.test.js
 docs/demo.html docs/TESTING.md docs/demo.png docs/dark.png docs/light.png""".split()
 
 

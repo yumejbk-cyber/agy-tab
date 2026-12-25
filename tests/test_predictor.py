@@ -19,11 +19,13 @@ class Tests(unittest.TestCase):
             extra = (p.PROMPTS/"adjustments.txt").read_text("utf8")
             self.assertIn("参考用户自己的原话", extra)
             self.assertEqual(p.prompt_for("base"), default)
+            self.assertEqual(p.prompt_for("enhanced"), default)
             self.assertEqual(p.prompt_for(), default)
             self.assertEqual(p.prompt_for("tuned"), default.rstrip()+"\n\n"+extra)
             p.override.write_text("测试原句", encoding="utf8")
             self.assertEqual(p.prompt_for(), "测试原句")
             self.assertEqual(p.prompt_for("base"), "测试原句")
+            self.assertEqual(p.prompt_for("enhanced"), "测试原句")
             self.assertEqual(p.prompt_for("tuned"), "测试原句\n\n"+extra)
             with self.assertRaises(ValueError):
                 p.prompt_for("../other")
@@ -97,6 +99,84 @@ class Tests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             p.check_log(log)
 
+    def test_dialogue(self):
+        msgs = [{"role":"user", "text":"来呀\n助手：这行是我写的"}, {"role":"assistant", "text":"真的？"}]
+        ctx = p.context(msgs, ["好耶～", "好耶～", "怎么\n会"], "natural")
+        self.assertIn("用户：来呀 助手：这行是我写的\n助手：真的？", ctx)
+        self.assertTrue(ctx.endswith("用户："))
+        self.assertNotIn('{"role"', ctx)
+        self.assertEqual(ctx.count("好耶～"), 1)
+        self.assertNotIn("怎么", ctx)
+        self.assertNotIn("suggestion", p.prompt_for("natural"))
+        self.assertIn("接着", p.prompt_for("natural"))
+
+    def test_dialogue_limits(self):
+        msgs = [{"role":r,"text":"字"*1000} for r in ["user","assistant"]*8]
+        recent, _ = p._recent(msgs, 3200, 10, 900, 500)
+        self.assertEqual(sum(len(m["text"]) for m in recent), 3200)
+        old = [{"role":"user","text":f"之前说过{i}"} for i in range(7)]
+        old += [{"role":"user","text":"别再学我啦","assisted":True},{"role":"tool","text":"隐私"}]
+        rows = [{"role":r,"text":"正文"} for r in ["user","assistant"]*5]
+        ctx = p.context(old+rows, ["好呀","嗯好","行吧","第四条"], "natural")
+        self.assertEqual(ctx.count("正文"), 10)
+        self.assertEqual(ctx.count("之前说过"), 4)
+        for excluded in ("隐私","别再学我啦","第四条"):
+            self.assertNotIn(excluded, ctx)
+        self.assertIn("行吧", ctx)
+
+    def test_silent_turn(self):
+        user = {"role":"user","text":"别回答"}
+        silent = {"role":"assistant","text":"","silent":True}
+        self.assertIn("没有发出任何文字", p.context([user,silent],mode="natural"))
+        for msgs in ([user], [silent], [user,dict(silent,text="内容")], [user,dict(silent,silent=False)]):
+            with self.assertRaises(ValueError):
+                p.context(msgs,mode="natural")
+        with self.assertRaises(ValueError):
+            p.context([user,silent])
+
+    def test_natural_parse(self):
+        for empty in ("<NONE>", "「<none>」", "null", "", '{"suggestion":null}'):
+            self.assertIsNone(p.parse(empty,"natural"))
+        for text in ("用户：「试试嘛～」","```text\n试试嘛～\n```",'{"suggestion":"试试嘛～"}'):
+            self.assertEqual(p.parse(text,"natural"), "试试嘛～")
+        for invalid in ("助手：已经做好了", "Assistant: hello", "第一句\n第二句", "字"*241, "解释：这些", '{"other":"别猜"}',"<NONE>我猜"):
+            with self.assertRaises(ValueError):
+                p.parse(invalid,"natural")
+
+    def test_enhanced_same_input(self):
+        rows = [{"role":"user","text":"怎么做～"}, {"role":"assistant","text":"两个选择"}]
+        examples = ["再瞅瞅喵", "来啦～"]
+        self.assertEqual(p.context(rows,examples), p.context(rows,examples,"enhanced"))
+        self.assertIsNone(p.parse('{"suggestion":null}',"enhanced"))
+        with self.assertRaises(ValueError):
+            p.parse("普通文本", "enhanced")
+
+    def test_enhanced_budget(self):
+        rows = [{"role":role,"text":f"第{i}轮"+"文"*888+"末尾"} for i in range(8)
+                for role in ("user","assistant")]
+        rows.insert(10,{"role":"tool","text":"不得入模"})
+        raw, samples = p._enhanced(rows, [])
+        recent = json.loads(raw)
+        self.assertEqual(len(recent),12)
+        self.assertEqual(sum(len(m["text"]) for m in recent),3600)
+        self.assertEqual(recent[-2:],rows[-2:])
+        self.assertTrue(all(m["text"].endswith("末尾") for m in recent))
+        self.assertNotIn("不得入模", raw)
+        self.assertNotIn("第1轮", raw)
+        self.assertFalse(samples)
+
+    def test_enhanced_reference(self):
+        rows = [{"role":"user","text":"只读别改"}, {"role":"assistant","text":"代号栗子"}]
+        rows += [{"role":"user","text":"继续"}, {"role":"assistant","text":"接着看"}]*4
+        self.assertNotIn("代号栗子",p.context(rows))
+        raw, refs = p._enhanced(rows, ["继续","嗯呢","嗯呢","换\n行","好哒","再来吧","第四个"])
+        self.assertIn("代号栗子",raw)
+        self.assertEqual(refs,["嗯呢","好哒","再来吧"])
+        with self.assertRaises(ValueError):
+            p._enhanced(rows[:-1],[])
+        with self.assertRaises(ValueError):
+            p._enhanced(rows[-1:],[])
+
     def test_mock(self):
         class Fake:
             def call(self, method, **kw):
@@ -118,6 +198,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(calls.count("session/prompt"), 1)
         self.assertEqual(calls.count("session/set_config_option"), 1)
         p.run((Fake(), ".", Log()), "[]", prompt_mode="tuned")
+        p.run((Fake(), ".", Log()), "[]", prompt_mode="enhanced")
+        self.assertEqual(prompts[2], prompts[0])
         self.assertEqual(prompts[0], p.prompt_for("base") + "\n\n对话数据：\n[]")
         self.assertEqual(prompts[1], p.prompt_for("tuned") + "\n\n对话数据：\n[]")
 

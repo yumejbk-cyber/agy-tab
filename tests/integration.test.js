@@ -32,7 +32,7 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second}){
     'import json,sys,time',
     'for line in sys.stdin:',
     '    r=json.loads(line)',
-    '    assert r["selection"]=={"name":"Gemini Neon","level":"low"} and r["promptMode"]=="base"',
+    '    assert r["selection"]=={"name":"Gemini Neon","level":"low"} and r["promptMode"] in ("enhanced","natural")',
     '    assert len(r["messages"])>=2',
     '    last=r["messages"][-1]["text"]',
     '    if "慢一点" in last: time.sleep(1.5)',
@@ -102,7 +102,7 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second}){
     assert.equal(stats['Gemini Neon · 低'].shown,1);
     assert.equal(stats['Gemini Neon · 低'].calls,1);
     await focus();await key('.','Period',1);
-    assert.deepEqual(await run('Array.from(document.querySelector("#agy-tab-settings").shadowRoot.querySelectorAll("select"),s=>s.value)'),['Gemini Neon','low','base']);
+    assert.deepEqual(await run('Array.from(document.querySelector("#agy-tab-settings").shadowRoot.querySelectorAll("select"),s=>s.value)'),['Gemini Neon','low','enhanced']);
     await run('const clearSaved=document.querySelector("#agy-tab-settings").shadowRoot.querySelector("#clear-cache");clearSaved.click();clearSaved.click();true');
     await waitFor(()=>!fs.existsSync(path.join(data,'suggestions.bin')),'清空操作未生效');
     await key('Escape','Escape');
@@ -176,6 +176,27 @@ async function hostTest({run,key,insert,move,focus,ghost,first,second}){
     await move(second);
     await run('document.querySelector("[data-testid=user-message-content]").textContent="重启前发出";document.querySelector(".leading-relaxed p").textContent="重启续盯完成了。";true');
     await waitFor(async()=>await ghost()==='续盯啦','宿主重启续盯的结果切回后未恢复');
+    await stopHost();
+    fs.writeFileSync(path.join(data,'preferences.json'),JSON.stringify({prefs:{background:true,model:'Gemini Neon',policy:'low',promptMode:'natural'}}));
+    child=startHost();
+    await waitFor(()=>run('!!window.__agyTab'),'活人版未挂载');
+    await pause(180);
+    await focus();await insert('这次别出声');await key('Enter','Enter');
+    const sentAt=new Date().toISOString();
+    await run('document.querySelector("[contenteditable]").innerHTML="<br>";document.querySelector("[data-testid=user-message-content]").textContent="这次别出声";document.querySelector(".leading-relaxed").innerHTML="<p></p>";document.querySelector("[data-testid=agent-response]").dataset.streaming="true";true');
+    fs.writeFileSync(log2,[
+      {step_index:6,type:'USER_INPUT',status:'DONE',source:'USER_EXPLICIT',content:'<USER_REQUEST>这次别出声</USER_REQUEST>',created_at:sentAt},
+      {step_index:7,type:'PLANNER_RESPONSE',status:'DONE',source:'MODEL',content:''}
+    ].map(v=>JSON.stringify(v)).join('\n')+'\n');
+    await pause(1600);
+    assert.equal(calls(),'111111','界面仍显示生成中，不得预测');
+    await run('document.querySelector("[data-testid=agent-response]").dataset.streaming="false";true');
+    await waitFor(()=>calls()==='1111111','前台已核实的空回复未调用预测器');
+    await waitFor(async()=>await ghost()==='下一步呢','前台已核实的空回复没有显示建议');
+    assert.equal(calls(),'1111111');
+    await run('document.querySelector(".leading-relaxed p").textContent="迟到的正文";true');
+    await waitFor(async()=>await ghost()==='','出现迟到正文后空回复建议还在');
+    console.log('已确认的沉默只触发一次，迟到的正文会撤掉建议');
     console.log('真实宿主通过过渡汇报跳过、中途瞄一眼、排队切走降级、无建议清提示、重启续盯与清空缓存检查');
   }finally{await stopHost()}
 }

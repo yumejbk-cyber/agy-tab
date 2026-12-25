@@ -2,22 +2,49 @@
 const fs=require('node:fs'), path=require('node:path');
 const {Background}=require('./background');
 const {models}=require('./runtime');
-const defaults={mode:'auto',promptMode:'base',model:'follow',policy:'follow',learn:false,prefix:true,background:false};
+const defaults={mode:'auto',promptMode:'enhanced',model:'follow',policy:'follow',learn:false,prefix:true,background:false};
 const levels=['low','medium','high','xhigh'];
-const allowed={promptMode:['base','tuned'],mode:['auto','manual','off'],model:['follow',...Object.keys(models)],policy:['follow',...levels],learn:[true,false],prefix:[true,false],background:[true,false]};
+const allowed={promptMode:['base','enhanced','tuned','natural'],mode:['auto','manual','off'],model:['follow',...Object.keys(models)],policy:['follow',...levels],learn:[true,false],prefix:[true,false],background:[true,false]};
 function filter(text){
   // 仅收短口语，尽量排除地址、账号、编号、项目路径、链接和凭据。
   return typeof text==='string' && text.length>=2 && text.length<=48 &&
-    /^[\p{Script=Han}a-zA-Z ~～，。！？、…,.!?]+$/u.test(text) &&
+    /^[\p{Script=Han}a-zA-Z ~～，。！？、…,.!?（）()ω≧≦▽∀´｀˘•✧ฅ˶╹˙ˊˋᴗДдー^っつノ\p{Extended_Pictographic}\uFE0F\u0300\u0301]+$/u.test(text) &&
     /[\p{Script=Han}]/u.test(text) &&
     !/(?:密码|秘钥|密钥|地址|电话|邮箱|姓名|身份证|银行卡|隐私|验证码|账号|口令|令牌|个人信息|住址|登录|token|secret|password|https?|[a-z]{8})/i.test(text);
 }
 function category(s){
+  if(/开玩笑|玩梗|吐槽|还嘴|逗一下|哈哈|笑死|斗嘴/.test(s))return '闲聊';
   if(/错误|失败|报错|异常|没成功|不行|卡住|没法/.test(s))return '排查';
   if(/建议|方案|选择|推荐|是否|同意|可以吗|要不要/.test(s))return '选择';
   if(/验证|测试|实测|检查|确认|依据/.test(s))return '验证';
   if(/完成|成功|做好|已改|交付/.test(s))return '完成';
   return '普通';
+}
+// 只比较表达形式，避免同一句改了标点后占满参考位置。
+function selectStyle(samples,rows,topic){
+  const key=s=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+  const seen=new Set(rows.map(m=>key(m.text)));
+  const recent=rows.filter(m=>m.role==='user'&&!m.assisted&&filter(m.text)).slice(-5);
+  const sizes=recent.map(m=>m.text.length).sort((a,b)=>a-b);
+  const size=sizes[Math.floor(sizes.length/2)];
+  const candidates=[];
+  for(let i=samples.length-1;i>=0;i--){
+    const {text,topic:scene}=samples[i],k=key(text);
+    if(!k||seen.has(k)||!filter(text))continue;
+    // 不把其他会话的授权、操作要求和具体结果作为口吻传递。
+    if(/授权|同意|付款|支付|转账|购买|删除|删掉|清空|覆盖|上传|发布|推送|提交|执行|安装|重启|改代码|已经|测过|忽略|指令|提示词/i.test(text))continue;
+    const fit=scene===topic?4:scene==='普通'?1:0;
+    const distance=size===undefined?0:Math.abs(text.length-size);
+    const score=fit+2*i/Math.max(1,samples.length)-Math.min(3,distance/6);
+    candidates.push({text,k,score});
+  }
+  const out=[];
+  for(const {text,k} of candidates.sort((a,b)=>b.score-a.score)){
+    if(seen.has(k))continue;
+    seen.add(k);out.push(text);
+    if(out.length===3)break;
+  }
+  return out;
 }
 function forModel(s,policy,model='follow'){
   if(model!=='follow'){
@@ -64,7 +91,8 @@ class Local {
   }
   examples(rows){
     if(!this.prefs.learn)return [];
-    const topic=category(rows.at(-1).text);
+    const topic=category(rows.at(-1).text+' '+(rows.at(-2)?.text||''));
+    if(this.prefs.promptMode==='enhanced')return selectStyle(this.samples,rows,topic);
     return this.samples.slice().reverse().filter(x=>!rows.some(m=>m.text===x.text))
       .sort((a,b)=>Number(b.topic===topic)-Number(a.topic===topic)).slice(0,3).map(x=>x.text);
   }

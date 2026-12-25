@@ -15,6 +15,7 @@ test('关闭不采集，开启只收口语，按场景优先，样本不回传�
   assert.equal(l.samples.length,0);
   l.update({type:'settings',key:'learn',value:true});
   for(const v of ['密码是秘密','请访问https://example.com','我的邮箱abc@xyz','嗯，123','D:\\文件','多行\n试试','路径/foo'])assert.equal(filter(v),false);
+  for(const v of ['好呀～( •̀ ω •́ )✧','行吧喵🐱','好耶(≧▽≦)'])assert.equal(filter(v),true,v);
   l.sample('先试试看吧~','失败');l.sample('好耶','完成');l.sample('好耶','完成');
   l.update({type:'settings',key:'mode',value:'off'});l.sample('暂停时别收录','完成');
   assert.equal(l.samples.length,2);l.update({type:'settings',key:'mode',value:'auto'});
@@ -57,13 +58,32 @@ test('预测强度独立切换，原有低强度设置和固定 Sonnet 兼容',t
   fs.writeFileSync(l.file,JSON.stringify({prefs:{model:'未知模型'}}));
   assert.equal(new Local(path.dirname(l.file)).prefs.mode,'off');
 });
-test('默认使用原句版，保留用户保存的调整版，忽略未知选项',t=>{
+test('默认使用原句增强版，保留已选的原句版和调整版，忽略未知选项',t=>{
   const l=make(t);
-  assert.equal(l.public().prefs.promptMode,'base');
+  assert.equal(l.public().prefs.promptMode,'enhanced');
+  l.update({type:'settings',key:'promptMode',value:'base'});
+  assert.equal(new Local(path.dirname(l.file)).prefs.promptMode,'base');
   l.update({type:'settings',key:'promptMode',value:'tuned'});
   l.update({type:'settings',key:'promptMode',value:'unknown'});
   assert.equal(new Local(path.dirname(l.file)).prefs.promptMode,'tuned');
   assert.equal(l.prefs.policy,'follow');
+});
+test('原句增强版保留原句版选项与样本，按场景和句长选择，去掉重复与授权',t=>{
+  const l=make(t);
+  l.update({type:'settings',key:'learn',value:true});
+  const rows=[{role:'user',text:'有进展嘛～'},{role:'assistant',text:'完成了'}];
+  for(const s of ['先看看','好耶～','这件事情可以帮忙再详细说一下吗','已经改完了','直接发布吧','好耶！','有进展嘛！'])l.sample(s,'完成了');
+  l.update({type:'settings',key:'promptMode',value:'base'});
+  const base=l.examples(rows);
+  assert.deepEqual(base,['有进展嘛！','好耶！','直接发布吧']);
+  l.update({type:'settings',key:'promptMode',value:'enhanced'});
+  assert.equal(new Local(path.dirname(l.file)).prefs.promptMode,'enhanced');
+  assert.deepEqual(l.examples(rows),['好耶！','先看看','这件事情可以帮忙再详细说一下吗']);
+  l.update({type:'settings',key:'promptMode',value:'base'});
+  assert.deepEqual(l.examples(rows),base);
+  l.update({type:'settings',key:'learn',value:false});
+  l.update({type:'settings',key:'promptMode',value:'enhanced'});
+  assert.deepEqual(l.examples(rows),[]);
 });
 test('全局 32 条按访问淘汰，跨重启和一年仍可恢复，统计去重，清空后不回写',async t=>{
   const l=make(t),dir=path.dirname(l.file);
@@ -291,4 +311,37 @@ test('后台待测任务加密持久化，重启后无缝续盯，清空与改�
   saved2.clear();
   assert.equal(saved2.jobs.size,0);
   assert.ok(!fs.existsSync(saved2.file));
+});
+
+test('活人版只认本轮明确完成的空回复，排除误判、旧记录和重复请求',t=>{
+  const l=make(t),dir=path.dirname(l.file),bg=new Background(dir);
+  l.update({type:'settings',key:'promptMode',value:'natural'});
+  assert.equal(new Local(dir).prefs.promptMode,'natural');
+  const chat='/c/aaaa1111-2222-3333-4444-555566667777',at=Date.now();
+  const folder=path.join(dir,chat.slice(3),'.system_generated','logs');
+  fs.mkdirSync(folder,{recursive:true});
+  const user='先别说话',ask={type:'USER_INPUT',step_index:2,source:'USER_EXPLICIT',status:'DONE',
+    created_at:new Date(at).toISOString(),content:'<USER_REQUEST>'+user+'</USER_REQUEST>'};
+  const answer={type:'PLANNER_RESPONSE',step_index:3,source:'MODEL',status:'DONE',content:''};
+  const write=(...rows)=>fs.writeFileSync(path.join(folder,'transcript.jsonl'),rows.map(x=>JSON.stringify(x)).join('\n')+'\n');
+  const input={chat,value:user,at,selection:{name:'Gemini Neon',level:'medium'}};
+  let now=at;
+  const probe=(value=user)=>bg.next(chat,now+=2000,true,true,{chat,user:value});
+  bg.track(input,at);
+  write(ask,answer);
+  assert.equal(bg.next(chat,now+=2000,true,false,{chat,user}),undefined);
+  assert.equal(probe('不同的发言'),undefined);
+  for(const patch of [{error:'失败'},{status:'RUNNING'},{cancelled:true},{images:[{}]},{content:' ' + '\x60\x60\x60代码\x60\x60\x60'},
+    {content:'|只有表格|'},{tool_calls:[{}]},{content:'<!--遮住了-->'},{content:'有回复'}]){
+    write(ask,{...answer,...patch});assert.equal(probe(),undefined);
+  }
+  write(ask,{type:'GENERIC',status:'RUNNING'},answer);assert.equal(probe(),undefined);
+  write(ask,answer);
+  const req=probe();
+  assert.deepEqual(req.messages.at(-1),{role:'assistant',text:'',silent:true});
+  assert.deepEqual(bg.match(chat,req.turn),{user,silent:true});
+  assert.equal(probe(),undefined);
+  write(ask,{...answer,content:'刚才漏了'});assert.equal(bg.match(chat,req.turn),undefined);
+  bg.track({...input,at:at+10000},at+10000);
+  write(ask,answer);assert.equal(probe(),undefined);
 });

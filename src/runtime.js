@@ -149,7 +149,7 @@ module.exports = function install(owner,wakeName,initial) {
     }).join('/');
   }
   const models=initial?.models||install.models||{};
-  let prefs={mode:'auto',promptMode:'base',model:'follow',policy:'follow',prefix:true,learn:false,background:false,...initial?.prefs};
+  let prefs={mode:'auto',promptMode:'enhanced',model:'follow',policy:'follow',prefix:true,learn:false,background:false,...initial?.prefs};
   const background=()=>prefs.mode==='auto'&&prefs.background;
   const chat=()=>location.pathname.replace(/\/$/,'');
   let data=initial||{count:0,stats:[],rev:0},outbox=[],waker,wakeDue,closed=false;
@@ -170,8 +170,8 @@ module.exports = function install(owner,wakeName,initial) {
     const change=reset||prefs.mode!==next.prefs.mode||prefs.policy!==next.prefs.policy||prefs.learn!==next.prefs.learn||
       prefs.model!==(next.prefs.model||'follow')||
       !!prefs.background!==!!next.prefs.background||
-      prefs.promptMode!==(next.prefs.promptMode||'base');
-    prefs={model:'follow',promptMode:'base',...next.prefs};
+      prefs.promptMode!==(next.prefs.promptMode||'enhanced');
+    prefs={model:'follow',promptMode:'enhanced',...next.prefs};
     if(change){cancel();submitted=0}
     if(!prefs.learn||prefs.mode==='off'){hand=false;if(sent)sent.learn=false}
     if(panel && section==='stats')paint();
@@ -229,14 +229,30 @@ module.exports = function install(owner,wakeName,initial) {
     const learn=prefs.learn && hand && !dirty && !accepted && !current.querySelector('img,[contenteditable=false]') &&
       !/[\r\n]/.test(current.innerText.trim()) && value.length<=48;
     sent={value,before:lastUser(),accepted,learn,until:Date.now()+30000,
-      topic:['错误','失败','报错','建议','方案','选择','验证','测试','确认','完成','成功'].find(x=>topic.includes(x))||''};
+      topic:['开玩笑','玩梗','吐槽','还嘴','逗一下','哈哈','笑死','斗嘴','错误','失败','报错','建议','方案','选择','验证','测试','确认','完成','成功'].find(x=>topic.includes(x))||''};
     cancel();previous=JSON.stringify(rows.slice(-2));submitted=Date.now()+90000;
     track(value,Date.now());
     wake(150);
   }
+  // 这里只识别页面最后一条用户消息。是否已完成空回复，由宿主核实本轮记录。
+  function unanswered(){
+    if(!background()||prefs.promptMode!=='natural'||!current)return '';
+    const nodes=current.closest(view).querySelectorAll('[data-testid=user-message],[data-testid=agent-response]');
+    let last=nodes[nodes.length-1];
+    if(last?.dataset.testid==='agent-response'){
+      if(compact(last.textContent)||last.querySelector('img,pre,table,[role=alert]'))return '';
+      last=nodes[nodes.length-2];
+    }
+    if(last?.dataset.testid!=='user-message')return '';
+    const user=last.querySelector('[data-testid=user-message-content]');
+    if(!user||user.querySelector('img,pre,table'))return '';
+    const value=compact((user.querySelector('[data-quotable=true]')||user).textContent);
+    return value.length<=4096?value:'';
+  }
   function sameTurn(){
     return pending && location.href===path && visible(current) && !running(current) &&
-      pending.model===JSON.stringify(model(current)) && pending.snapshot===JSON.stringify(messages(current,true).slice(-2));
+      pending.model===JSON.stringify(model(current)) && (pending.silent?pending.silent===unanswered()&&pending.node===lastUser():
+        pending.snapshot===JSON.stringify(messages(current,true).slice(-2)));
   }
   // 仅在普通纯文本末尾续写。中间编辑、选区、附件和中文组词交由宿主处理。
   function suffix(){
@@ -353,14 +369,15 @@ module.exports = function install(owner,wakeName,initial) {
     const sources=[],rows=messages(current,true,sources);
     // 路由常在正文、模型按钮之前更新。短暂等待正确的内容，期间不显示、不发请求。
     const match=candidate.match;
-    const valid=rows.length&&(match?
+    const valid=match?.silent?match.user===unanswered():rows.length&&(match?
       compact(sources[0])===compact(match.user)&&
       (norm(rows[1].text).startsWith(match.prefix)||norm(sources[1]).startsWith(match.prefix)):
       turnKey(sources)===candidate.turn);
     if(!valid||JSON.stringify(model(current))!==candidate.model){
       wake(250);return;
     }
-    pending={id:candidate.id,model:candidate.model,text:candidate.text,shown:candidate.shown,snapshot:JSON.stringify(rows)};
+    pending={id:candidate.id,model:candidate.model,text:candidate.text,shown:candidate.shown,snapshot:JSON.stringify(rows),
+      ...(match?.silent?{silent:match.user,node:lastUser()}:{})};
     lookup=candidate=null;armed=false;due=submitted=0;
     lastAuto={key:pending.snapshot+pending.model,node:lastUser()};
     restore();
@@ -426,12 +443,16 @@ module.exports = function install(owner,wakeName,initial) {
       if(!lookup?.waiting){due=Date.now()+300;wake(310)}
     }
     if(pending){restore();return}
+    if(lookup?.waiting&&lookup.probing)return;
     if(candidate){resume();return}
     if(composing||!empty(e)||(document.hidden&&!background()))return;
     if(submitted&&Date.now()>submitted){submitted=0;previous=''}
     if(submitted&&!due&&prefs.mode==='auto'){
       const rows=messages(e,true);
       if(rows.length&&JSON.stringify(rows.slice(-2))!==previous){
+        submitted=0;due=Date.now()+550;wake(560);
+      }else if(!rows.length&&unanswered()){
+        // 极短的一轮可能完全错过生成指示，仍需宿主核对真实结束状态。
         submitted=0;due=Date.now()+550;wake(560);
       }
     }
@@ -440,7 +461,18 @@ module.exports = function install(owner,wakeName,initial) {
     if(!manual&&prefs.mode!=='auto')return;
     const rows=messages(e);
     if(!rows.length){
-      if(!manual&&retries++<12){due=Date.now()+500;wake(510);return}
+      if(!manual&&retries++<12){
+        due=Date.now()+500;wake(510);
+        if(!lookup?.waiting&&retries%3===1){
+          const probe=unanswered();
+          if(probe){
+            if(!lookup)lookup={token:session+':'+ ++visit};
+            lookup.probing=true;
+            return {probe};
+          }
+        }
+        return;
+      }
       const requested=manual;cancel();if(requested)hint('暂无可读取的回复');return;
     }
     const selection=model(e);
@@ -458,8 +490,8 @@ module.exports = function install(owner,wakeName,initial) {
     return {id:pending.id,messages:rows,selection,trigger,turn:turnKey(sources)};
   }
   function collect(){
-    const request=tick();
-    const result={request,events:outbox.splice(0),mounted:!!current};
+    const next=tick();
+    const result={request:next?.probe?undefined:next,probe:next?.probe,events:outbox.splice(0),mounted:!!current};
     if(armed||due||pending||submitted)result.occupied=true;
     if(lookup&&!lookup.sent){lookup.sent=true;result.visit=lookup.token}
     return result;
@@ -607,8 +639,9 @@ module.exports = function install(owner,wakeName,initial) {
     root.querySelector('.cache-note').textContent=data.cacheError?'当前仅用内存，无法保存到本机':'最近 32 个对话 · 本机加密保存';
     root.querySelector('[data-switch=background]').disabled=prefs.mode!=='auto';
     root.querySelector('#prompt').value=prefs.promptMode;
-    root.querySelector('#prompt-note').textContent=(data.customPrompt?'本机底稿':'内置中文底稿')+
-      (prefs.promptMode==='base'?' · 沿用原句，不追加调整。':' · 参考你的原话，保留任务限制。');
+    root.querySelector('#prompt-note').textContent=prefs.promptMode==='natural'?
+      '顺着上文接话、接梗，工作时保留你的限制。':(data.customPrompt?'本机底稿':'内置中文底稿')+
+      (prefs.promptMode==='enhanced'?' · 原文不变，保留更多上下文，精选语气样本。':prefs.promptMode==='base'?' · 沿用原句，不追加调整。':' · 参考你的原话，保留任务限制。');
     root.querySelector('.count').textContent='本机已保存 '+data.count+' / 60 条';
     root.querySelector('footer button').disabled=!data.count;
   }
@@ -643,10 +676,10 @@ module.exports = function install(owner,wakeName,initial) {
         <div class="line"><label for="model">预测模型</label><select id="model"><option value="follow">跟随当前模型</option></select></div>
         <div class="line"><label for="level">预测强度</label><select id="level"></select></div>
         <p>仅用于预测，不改变主对话。不可用时停止请求。</p>
-        <div class="line"><label for="prompt">预测提示词</label><select id="prompt" aria-describedby="prompt-note"><option value="base">原句版</option><option value="tuned">调整版</option></select></div>
+        <div class="line"><label for="prompt">预测提示词</label><select id="prompt" aria-describedby="prompt-note"><option value="base">原句版</option><option value="enhanced">原句增强版</option><option value="tuned">调整版</option><option value="natural">活人版</option></select></div>
         <p id="prompt-note"></p>
         <div class="switchrow"><span>后台预测</span><button class="switch" role="switch" data-switch="background" aria-label="后台预测" aria-describedby="background-note"></button></div>
-        <p id="background-note">仅自动模式。切走后读取对应会话的本地记录，将本轮问答交给预测模型，消耗额度。旧历史不补跑。</p>
+        <p id="background-note">仅自动模式。切走后读取本轮记录供预测，活人版也用它确认空回复。会消耗额度。</p>
         <div class="switchrow"><span>输入时续写匹配的后半句</span><button class="switch" role="switch" data-switch="prefix" aria-label="前缀续写"></button></div>
         <p>空输入框按 Alt + / 重新预测，Esc 丢弃建议。</p>
         <div class="note"><div class="switchrow"><span>跨会话语气库</span><button class="switch" role="switch" data-switch="learn" aria-label="跨会话语气库"></button></div>

@@ -146,11 +146,12 @@ function enqueue(page,req){
     if(!req.background)return deliver(page,req.id,null,'已跳过旧请求').catch(()=>{});
   }});
 }
-function checkBackground(page){
+function checkBackground(page,user){
   if(!background()||closing||page.c.closed)return;
   const active=new Set([...pages.values()].map(p=>p.cache.chat).filter(Boolean));
   const occupied=new Set([...pages.values()].filter(p=>p.cache.occupied&&p.cache.chat).map(p=>p.cache.chat));
-  const req=page.cache.background.next(active,Date.now(),occupied);
+  const probe=user?{chat:page.cache.chat,user}:null;
+  const req=page.cache.background.next(active,Date.now(),occupied,local.prefs.promptMode==='natural',probe);
   if(!req)return;
   const target=[...pages.values()].find(p=>p.cache.chat===req.chat)||page;
   target.cache.begin(req);
@@ -192,10 +193,10 @@ async function poll(page){
     if(req){
       const {id,messages,selection}=req;
       if(!selection?.name || selection.name.length>80 || typeof id!=='string')return;
-      if(!Array.isArray(messages)||messages.length>20||!messages.every(m=>['user','assistant'].includes(m.role)&&typeof m.text==='string'&&m.text.length<=900))return;
+      if(!Array.isArray(messages)||messages.length>20||!messages.every(m=>['user','assistant'].includes(m.role)&&typeof m.text==='string'&&m.text.length<=900&&!m.silent))return;
       enqueue(page,req);
     }
-    if(!r?.install)checkBackground(page);
+    if(!r?.install)checkBackground(page,r?.probe);
   }catch{page.c.close()}
   finally{
     page.polling=false;

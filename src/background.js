@@ -19,9 +19,14 @@ function parseTail(lines,mtimeMs){
   const last=JSON.parse(lines.pop());
   if(last.type!=='PLANNER_RESPONSE'||last.source!=='MODEL'||last.status!=='DONE'||
      last.tool_calls?.length||typeof last.content!=='string'||!Number.isInteger(last.step_index))return {done:true};
+  // 空回复只认紧跟用户的已完成文字轮，忽略工具、取消、异常、附件和过滤掉的代码等。
+  const silent=!last.content.trim();
+  if(silent&&(last.error||last.attachments?.length||last.images?.length||last.cancelled||
+      (last.finish_reason&&!['STOP','END_TURN'].includes(last.finish_reason))))return {done:true};
   let settled=false;
   for(let i=lines.length-1;i>=0;i--){
     const row=JSON.parse(lines[i]);
+    if(silent&&row.type!=='USER_INPUT')return {done:true};
     if(row.type==='SYSTEM_MESSAGE'){settled=true;continue}
     if(row.type!=='USER_INPUT'){
       // 本小段内紧邻末条回复前仍有 RUNNING 的后台任务，说明末条只是过渡汇报而非最终回复。
@@ -40,10 +45,10 @@ function parseTail(lines,mtimeMs){
     const matchReply=clean(stripped
       .replace(/^\s*>\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/gim,' ')
       .replace(/^\s*\d+[.)]\s+/gm,' '));
-    if(!user||!reply)return {done:true};
+    if(!user||(!reply&&!silent))return {done:true};
     const at=Date.parse(row.created_at);
     if(!Number.isFinite(at))return {done:true};
-    return {done:true,row:{at,mtimeMs,user,reply,matchReply,turn:digest(JSON.stringify([at,row.step_index,last.step_index,user,last.content]))}};
+    return {done:true,row:{at,mtimeMs,user,reply,matchReply,silent,turn:digest(JSON.stringify([at,row.step_index,last.step_index,user,last.content]))}};
   }
   return {done:false};
 }
@@ -89,26 +94,30 @@ class Background {
       until:now+3600000,next:0,done:null});
     if(this.jobs.size>16)this.jobs.delete(this.jobs.keys().next().value);
   }
-  next(active,now=Date.now(),occupied=false){
+  next(active,now=Date.now(),occupied=false,natural=false,probe=null){
     for(const [chat,job] of this.jobs){
       if(now>job.until){this.jobs.delete(chat);continue}
       const isHere=active instanceof Set?active.has(chat):chat===active;
       const isBusy=occupied instanceof Set?occupied.has(chat):(isHere&&occupied);
       if(!isHere&&!job.away){job.away=true;this.jobs.changed?.()}
-      if(!job.away||isBusy||job.next>now)continue;
+      const checking=natural&&isHere&&probe?.chat===chat&&typeof probe.user==='string'&&
+        digest(compact(probe.user))===job.user;
+      if((!checking&&(!job.away||isBusy))||job.next>now||job.done&&checking)continue;
       job.next=now+1500;
       const row=latest(this.root,chat);
       if(!row||(!job.observed&&row.at<job.at-2500)||row.mtimeMs<job.at-2500||now-row.mtimeMs<900)continue;
       if(digest(compact(row.user))!==job.user){this.jobs.delete(chat);continue}
-      if(job.done===row.turn)continue;
+      if(job.done===row.turn||checking&&!row.silent)continue;
+      if(row.silent&&(!natural||job.observed||row.at<job.at-2500||Math.abs(row.at-job.at)>60000))continue;
       job.done=row.turn;this.jobs.changed?.();
       return {id:randomUUID(),trigger:'自动',background:true,chat,turn:row.turn,selection:job.selection,
-        messages:[{role:'user',text:clip(row.user)},{role:'assistant',text:clip(row.reply)}]};
+        messages:[{role:'user',text:clip(row.user)},{role:'assistant',text:clip(row.reply),...(row.silent?{silent:true}:{})}]};
     }
   }
   match(chat,turn){
     const row=latest(this.root,chat);
     if(row?.turn!==turn)return;
+    if(row.silent)return {user:compact(row.user),silent:true};
     // 日志是 Markdown，页面为渲染后的正文。先核对日志中整轮内容，再对照页面。
     const prefix=(row.matchReply||row.reply).replace(/[^\p{L}\p{N}]/gu,'').slice(0,24);
     if(prefix)return {user:compact(row.user),prefix};
