@@ -771,7 +771,7 @@ module.exports = function install(owner,wakeName,initial) {
     root.querySelector('#deck').hidden=prefs.promptMode!=='plus';
     if(!deckPreview)root.querySelector('#deck-open').disabled=prefs.mode==='off';
     root.querySelector('#prompt-note').textContent=prefs.promptMode==='plus'?
-      '沿用原句底稿，结合交付细节接话。默认只读对话。':prefs.promptMode==='natural'?
+      '沿用原句底稿，能分辨你在和谁说话，也会留意作品细节。':prefs.promptMode==='natural'?
       '顺着上文接话、接梗，工作时保留你的限制。':(data.customPrompt?'本机底稿':'内置中文底稿')+
       (prefs.promptMode==='enhanced'?' · 原文不变，保留更多上下文，精选语气样本。':prefs.promptMode==='base'?' · 沿用原句，不追加调整。':' · 参考你的原话，保留任务限制。');
     root.querySelector('.count').textContent='本机已保存 '+data.count+' / 60 条';

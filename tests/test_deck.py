@@ -84,12 +84,16 @@ class SlideTests(unittest.TestCase):
     def test_mode_and_boundaries(self):
         self.assertEqual(predictor.prompt_for("plus"),predictor.prompt_for("base"))
         rows=[dict(role="user",text="再看看"),dict(role="assistant",text="好的")]
-        self.assertEqual(predictor.context(rows,mode="plus"),predictor.context(rows,mode="enhanced"))
-        self.assertIn("本轮PPT",predictor.context(rows,mode="plus",review="文件摘要"))
+        plain = predictor.context(rows,mode="plus")
+        reviewed = predictor.context(rows,mode="plus",review="文件摘要")
+        self.assertTrue(reviewed.startswith(plain))
+        self.assertIn("本轮PPT",reviewed)
+        self.assertIn("文件摘要",reviewed)
+        self.assertNotIn("文件摘要",plain)
         self.assertNotIn("文件摘要",predictor.context(rows,mode="enhanced",review="文件摘要"))
         rows[1]["text"]="做好啦，第4–6页用了同一张图"
         self.assertIn("验收",predictor.context(rows,mode="plus"))
         rows[0]["text"]="今天到这里吧"
-        self.assertNotIn("补充情境",predictor.context(rows,mode="plus"))
+        self.assertIn("收尾",predictor.context(rows,mode="plus"))
         with self.assertRaises(ValueError):
             predictor.context(rows,mode="plus",review="两行\n文字")

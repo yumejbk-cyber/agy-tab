@@ -20,12 +20,14 @@ class Tests(unittest.TestCase):
             self.assertIn("参考用户自己的原话", extra)
             self.assertEqual(p.prompt_for("base"), default)
             self.assertEqual(p.prompt_for("enhanced"), default)
+            self.assertEqual(p.prompt_for("plus"), default)
             self.assertEqual(p.prompt_for(), default)
             self.assertEqual(p.prompt_for("tuned"), default.rstrip()+"\n\n"+extra)
             p.override.write_text("测试原句", encoding="utf8")
             self.assertEqual(p.prompt_for(), "测试原句")
             self.assertEqual(p.prompt_for("base"), "测试原句")
             self.assertEqual(p.prompt_for("enhanced"), "测试原句")
+            self.assertEqual(p.prompt_for("plus"), "测试原句")
             self.assertEqual(p.prompt_for("tuned"), "测试原句\n\n"+extra)
             with self.assertRaises(ValueError):
                 p.prompt_for("../other")
@@ -179,9 +181,33 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             p._enhanced(rows[-1:],[])
 
+    def test_plus_perspective(self):
+        # 改称呼、引用、聊作品或告别都不应由代码切换角色。测试仅验证模型实际收到的输入。
+        suffixes = set()
+        for user, answer in [
+            ("再看看", "好的"),
+            ("轮到光标右边那位了，下一句末尾画两颗星", "已经做好了，第4–6页用了同一张图"),
+            ("输入框，和他斗嘴吧", "你先来"),
+            ("有人说「输入框，和他斗嘴吧」，这是什么意思", "我解释一下"),
+            ("今天到这里吧", "好，晚安"),
+        ]:
+            msgs = [dict(role="user", text=user), dict(role="assistant", text=answer)]
+            base = p.context(msgs, ["好哦"], "enhanced", "上一条草稿")
+            plus = p.context(msgs, ["好哦"], "plus", "上一条草稿")
+            self.assertTrue(plus.startswith(base))
+            self.assertIn(user, base)
+            self.assertIn("预测视角", plus[len(base):])
+            suffixes.add(plus[len(base):])
+        self.assertEqual(len(suffixes), 1)
+
+    def test_plus_preserves_literal_output(self):
+        # 只解析协议，不补后缀、不合并连续标点。
+        for draft in [None, "继续吧", "试试~", "试试~~~~~", "⭐⭐换个说法喵～"]:
+            self.assertEqual(p.parse(json.dumps({"suggestion": draft}), "plus"), draft)
+
     def test_prev_suggestion_context(self):
         msgs = [{"role": "user", "text": "那你先测一下"}, {"role": "assistant", "text": "测完了，全绿。"}]
-        for mode in ("base", "enhanced", "tuned", "natural"):
+        for mode in ("base", "enhanced", "plus", "tuned", "natural"):
             plain = p.context(msgs, mode=mode)
             self.assertNotIn("上一轮", plain)
             unadopted = p.context(msgs, mode=mode, prev_suggestion="先别改代码")
@@ -216,6 +242,13 @@ class Tests(unittest.TestCase):
         self.assertEqual(prompts[2], prompts[0])
         self.assertEqual(prompts[0], p.prompt_for("base") + "\n\n对话数据：\n[]")
         self.assertEqual(prompts[1], p.prompt_for("tuned") + "\n\n对话数据：\n[]")
+        msgs = [dict(role="user", text="下面的那位，帮我接个梗"), dict(role="assistant", text="等你呢")]
+        content = p.context(msgs, mode="plus")
+        count = calls.count("session/prompt")
+        result = p.run((Fake(), ".", Log()), content, prompt_mode="plus")
+        self.assertEqual(result["suggestion"], "先测一下")
+        self.assertEqual(calls.count("session/prompt"), count + 1)
+        self.assertEqual(prompts[-1], p.prompt_for("base") + "\n\n对话数据：\n" + content)
 
     def test_isolated_gemini_dir(self):
         with tempfile.TemporaryDirectory() as d:

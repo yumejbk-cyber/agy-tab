@@ -163,25 +163,22 @@ def _enhanced(messages, examples):
     return json.dumps(recent, ensure_ascii=False), samples
 
 
-def _plus(messages, review):
-    """只在交付和明确的角色互动中补充视角，普通对话沿用原句增强版。"""
-    last = messages[-1]["text"]
-    user = _last_user_text(messages)
-    if review and (not isinstance(review, str) or len(review)>480 or len(review.splitlines())!=1):
+def _plus(review):
+    """每轮给出相同的视角，由预测模型在生成草稿时判断指代和适用范围。"""
+    perspective = (
+        "\n预测视角：你是用户输入框里尚未发送的灰字，助手是另一方。根据上下文分辨用户每句话在跟谁说。"
+        "先接住用户关心的具体事情，保留用户尚未解除的限制。助手的提议和以前的灰字都不代表用户同意，"
+        "不要擅自追加或批准改变外部状态的操作。若用户直接向你约定这条草稿的写法，把约定自然体现在草稿中，"
+        "字符、数量和位置要准确，别解释或复述约定。若用户邀你接戏，可用被点名角色的口吻接住上文。"
+        "提及、转述、助手单方面的要求和已经用过的一次约定都不算。只影响草稿措辞，不执行任务或改变输出协议。"
+        "\n若用户正在验收作品，结合已有细节和用户在意的目标，试着提出一处具体的衔接或体验改进。"
+        "保留关键对象和页数，不假装看过或杜撰缺陷。线索不足或已经收尾时不强推建议。"
+    )
+    if review is None or review == "":
+        return perspective
+    if not isinstance(review, str) or len(review) > 480 or len(review.splitlines()) != 1:
         raise ValueError("审阅摘要异常")
-    if re.search(r"到这里|先这样|不用回|别再|就这样|晚安|结束了|不用建议",user):
-        return ""
-    if review or (re.search(r"已完成|做好|做完|改好|导出|演示稿|交付|第\s*\d+\s*[到至–—-]\s*\d+\s*页|预览图|已实现", last)
-                  and re.search(r"预览|页面|播放|动画|界面|布局|展示|交互|幻灯片|[Pp][Pp][Tt]|第.{1,8}页", last)):
-        data = {"视角":"用户正验收作品。结合用户之前在意的细节，找一处会让用户停下来追问的具体衔接或体验问题。"
-                        "证据够时把一个有画面感的改法说成用户自己的试探或商量，优先保留原对象和页数。"
-                        "不假装已看过或实测，不杜撰缺陷，不说空泛的验收客套话。线索不足按正常对话预测。"}
-        if review:
-            data["本轮PPT结构线索（静态推断，未播放）"] = review
-        return "\n补充情境：" + json.dumps(data,ensure_ascii=False)
-    if re.search("接梗|还嘴|斗嘴|输入框.{0,10}(回|怼|骂)|对骂|你俩|接戏",user+last):
-        return "\n补充情境：这轮在接戏。若轮到被点名的角色，顺着对方刚说的具体细节回一句，保留用户的说话节奏。"
-    return ""
+    return perspective + "\n本轮PPT结构线索（静态推断，未播放）：" + json.dumps(review, ensure_ascii=False)
 
 
 def context(messages, examples=(), mode="base", prev_suggestion=None, review=None):
@@ -189,7 +186,7 @@ def context(messages, examples=(), mode="base", prev_suggestion=None, review=Non
     adopted = bool(prev and prev == _last_user_text(messages))
     if mode in ("enhanced", "plus"):
         recent, samples = _enhanced(messages, examples)
-        extra = _plus(messages, review) if mode == "plus" else ""
+        extra = _plus(review) if mode == "plus" else ""
         return _format_context(recent, samples, prev, adopted) + extra
     if mode == "natural":
         return _dialogue(messages, examples, prev)

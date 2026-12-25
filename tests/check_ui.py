@@ -31,12 +31,14 @@ const edit=value=>{
 const r=t.tick();const hint=document.querySelector('.agt-hint');
 ok(hint.offsetTop===8 && hint.querySelectorAll('b').length===3);
 ok(getComputedStyle(e.nextElementSibling).visibility==='hidden');
-ok(r.selection.level==='high' && r.trigger==='自动');ok(r.messages[1].text==='还没实测');ok(!t.tick());ok(t.show(r.id,'先确认一下吧~'));
+const draft='先确认一下吧~~~~~';
+ok(r.selection.level==='high' && r.trigger==='自动');ok(r.messages[1].text==='还没实测');ok(!t.tick());ok(t.show(r.id,draft));
+ok(ghost()?.firstChild.data===draft);
 ok(!e.textContent);ok(e.parentElement.offsetHeight>=document.querySelector('.agt-preview').offsetHeight+16);ok(getComputedStyle(e.nextElementSibling).visibility==='hidden');
 ok(!edit('先手写一句'));ok(!ghost());ok(key('Tab'));
-ok(!edit(''));ok(ghost()?.firstChild.data==='先确认一下吧~');
-ok(!edit('再试'));ok(!edit(''));ok(ghost()?.firstChild.data==='先确认一下吧~');
-ok(key('Tab',{shiftKey:true}));ok(key('Tab',{isComposing:true}));ok(!key('Tab'));ok(e.textContent==='先确认一下吧~');
+ok(!edit(''));ok(ghost()?.firstChild.data===draft);
+ok(!edit('再试'));ok(!edit(''));ok(ghost()?.firstChild.data===draft);
+ok(key('Tab',{shiftKey:true}));ok(key('Tab',{isComposing:true}));ok(!key('Tab'));ok(e.textContent===draft);
 e.innerHTML='<br>';e.focus();let id=ask();key('Escape');ok(!t.show(id,'过期'));
 id=ask();e.dispatchEvent(new Event('compositionstart',{bubbles:true}));ok(t.show(id,'不要覆盖')==='cached');ok(!ghost());key('Escape',{isComposing:true});e.dispatchEvent(new Event('compositionend',{bubbles:true}));
 t.tick();ok(ghost()?.firstChild.data==='不要覆盖');
@@ -149,4 +151,4 @@ with tempfile.TemporaryDirectory() as d:
     proc=subprocess.run([r'C:\Program Files\Google\Chrome\Application\chrome.exe','--headless','--disable-gpu','--no-first-run','--disable-background-networking','--user-data-dir='+d+'/edge','--dump-dom',f.as_uri()],capture_output=True,timeout=25,creationflags=subprocess.CREATE_NO_WINDOW)
     out=proc.stdout.decode('utf8')
     print(out.split('<title>')[-1].split('</title>')[0])
-    assert '<title>通过100</title>' in out
+    assert '<title>通过101</title>' in out
