@@ -6,7 +6,7 @@
 
 ![输入前缀后只补剩余部分](docs/demo.png)
 
-[下载 Windows 插件 ZIP](https://github.com/yumejbk-cyber/agy-tab/releases/download/v0.6.0/agy-tab-0.6.0.zip) · [版本记录](https://github.com/yumejbk-cyber/agy-tab/releases)
+[下载 Windows 插件 ZIP](https://github.com/yumejbk-cyber/agy-tab/releases/download/v0.6.1/agy-tab-0.6.1.zip) · [版本记录](https://github.com/yumejbk-cyber/agy-tab/releases)
 
 下载后可直接用浏览器打开 [离线演示](demo.html)。页面使用同一份输入框交互代码和预设文案，不联网、不调用模型、不访问真实会话。截图为演示场景，统计页使用虚构数据。
 
@@ -56,6 +56,8 @@ agy plugin enable agy-tab
 | Shift + 右键 | 让宿主处理原菜单 |
 
 默认开启自动预测和前缀续写，模型与思考强度跟随会话。可选仅手动、暂停、同模型低强度或固定 Sonnet 5.5 低。请求不可用时不会擅自换模型。一次只执行一条，繁忙时排队保留最新一条，已提交的请求即使不再展示也可能计费。识别到额度或速率限制时暂停该模型的自动请求一小时，手动可重试。空闲十分钟释放预测进程。
+
+在同一窗口切换历史对话或从首页返回时，插件会自动重新绑定，不需要刷新。切换会丢弃上一条对话的候选，已有草稿不变。打开历史对话不会自动请求模型。想给最后一条旧回复补一条建议，请在空输入框按 **Alt + /**。
 
 默认只处理页面中第一个可见的主会话输入框。不同窗口共享本地设置和串行队列。多分屏、富文本附件、中间插入和非纯文本前缀不保证支持。请勿同时启用多个接管 Tab 的预测插件。
 

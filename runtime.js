@@ -302,8 +302,11 @@ module.exports = function install(owner,wakeName,initial) {
       (n.matches(busy+', [data-testid=user-message], [data-testid=agent-response], [data-lexical-editor]')||
        n.querySelector(busy+', [data-testid=user-message], [data-testid=agent-response], [data-lexical-editor]')))))wake(60);
   });
-  function tick(){
-    last=Date.now();
+  function clearTurn(){
+    assisted.clear();
+    previous='';submitted=0;lastAuto=sent=accepted=null;hand=dirty=false;closePanel();
+  }
+  function bindEditor(){
     const e=[...document.querySelectorAll(editor)].find(x=>visible(x) && x.closest(view));
     const changed=path!==location.href;
     if(changed||e!==current){
@@ -316,12 +319,26 @@ module.exports = function install(owner,wakeName,initial) {
         watch.observe(e.closest(view),{childList:true,subtree:true,attributes:true,
           attributeFilter:['data-streaming','data-is-streaming','data-testid','aria-label']});
       }
-      if(changed){
-        assisted.clear();
-        previous='';submitted=0;lastAuto=sent=accepted=null;hand=dirty=false;closePanel();
-      }
+      if(changed)clearTurn();
       armed=carry;
     }
+    return e;
+  }
+  // SPA 不一定重建输入框。立刻撤销旧请求，处理在两次宿主轮询之间切走又返回的情形。
+  function routeChanged(){
+    if(path===location.href)return;
+    cancel();clearTurn();ro.disconnect();watch.disconnect();
+    current=null;path=undefined;composing=false;
+    wake(0);
+  }
+  window.navigation?.addEventListener('currententrychange',routeChanged,{signal:events.signal});
+  // 页面可能先更新地址，稍后才把新编辑器插入 DOM。
+  on('focusin',ev=>{if(ev.target!==current&&ev.target.matches?.(editor))wake(0)});
+  on('popstate',routeChanged);
+  on('hashchange',routeChanged);
+  function tick(){
+    last=Date.now();
+    const e=bindEditor();
     if(!e)return;
     confirm();
     if(prefs.mode==='off'){cancel();hand=false;sent=null;return}
@@ -359,7 +376,7 @@ module.exports = function install(owner,wakeName,initial) {
   }
   function collect(){
     const request=tick();
-    return {request,events:outbox.splice(0)};
+    return {request,events:outbox.splice(0),mounted:!!current};
   }
   on('click',ev=>{
     if(!panel?.contains(ev.target)&&current?.closest(box)?.contains(ev.target)&&

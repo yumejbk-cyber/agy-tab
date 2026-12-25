@@ -3,7 +3,7 @@
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
 const {setTimeout:pause}=require('node:timers/promises');
-const {connect}=require('./cdp');
+const {connect,inWorkbench}=require('./cdp');
 const install=require('./runtime');
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'tab-lab-'));
 const chrome=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -72,6 +72,72 @@ async function main(){
     await run('t.sync('+JSON.stringify({rev:2,prefs,count:1,stats:[{name:'Claude Sonnet 5.5 · 低',calls:18,shown:16,direct:7,edited:2,saved:108,seconds:110},{name:'Gemini Neon · 低',calls:8,shown:7,direct:2,edited:1,saved:48,seconds:37}]})+')');
     await capture('light');
     await key('Escape','Escape');assert.equal(await run("!!document.querySelector('#agy-tab-settings')"),false);
+    // 同一标签页切换历史对话时，调试连接地址和原始目标不变。
+    const server=require('node:http').createServer((req,res)=>{
+      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
+      res.end(fixture);
+    });
+    await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
+    try{
+      const origin='http://127.0.0.1:'+server.address().port;
+      const first=origin+'/c/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+      const second=origin+'/c/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+      const invoke=(fn,...args)=>run(inWorkbench({url:first},fn,...args));
+      await c.call('Page.navigate',{url:first});
+      await pause(300);
+      assert.equal(await invoke(install,'switch',null,{rev:1,prefs:{...prefs,mode:'auto'},count:0,stats:[]}),true);
+      const collect=()=>invoke(()=>window.__agyTab.collect());
+      const move=async url=>run('history.pushState({}, "", '+JSON.stringify(url)+');true');
+      const focus=()=>run('document.querySelector("[contenteditable]").focus();true');
+      const ask=async()=>{await focus();await key('/','Slash',1);return (await collect()).request.id};
+      const show=(id,text)=>invoke((id,s)=>window.__agyTab.show(id,s),id,text);
+      const ghost=()=>run('document.querySelector(".agt-preview")?.firstChild?.data||""');
+      assert.equal((await collect()).request,undefined);
+      const old=await ask();
+      await move(second);
+      assert.deepEqual(await collect(),{events:[],mounted:true},'同窗切到旧对话后应保持挂载且不追补');
+      assert.equal(await show(old,'上一轮'),false);
+      const here=await ask();
+      assert.equal(await show(here,'当前对话'),true);
+      assert.equal(await ghost(),'当前对话');
+      await move(origin+'/');
+      assert.equal((await collect()).state,'outside');
+      assert.equal(await ghost(),'');
+      // 在首页长时间停留会触发页面自清理，回到旧会话仍应能重装。
+      await run('window.__agyTab.destroy()');
+      await move(second);
+      assert.equal(await invoke(install,'switch',null,{rev:1,prefs:{...prefs,mode:'auto'},count:0,stats:[]}),true);
+      assert.deepEqual(await collect(),{events:[],mounted:true});
+      await move(first);
+      assert.deepEqual(await collect(),{events:[],mounted:true});
+      assert.equal(await ghost(),'');
+      await move(second);
+      await run('const prev=document.querySelector("[contenteditable]");prev.replaceWith(prev.cloneNode(true));true');
+      await focus();
+      await insert('保留我的草稿');
+      assert.equal((await collect()).request,undefined);
+      assert.equal(await run('document.querySelector("[contenteditable]").innerText.trim()'),'保留我的草稿');
+      await run('document.querySelector("[contenteditable]").innerHTML="<br>";true');
+      await move(first);
+      await collect();
+      const late=await ask();
+      await move(second);await move(first);
+      assert.equal(await show(late,'绕回原对话也不能串入'),false);
+      await collect();
+      await run('let stopButton=document.createElement("button");stopButton.dataset.testid="input-cancel-button";document.querySelector("[data-testid=agent-input-box]").append(stopButton);true');
+      await collect();
+      await run('stopButton.remove();true');await collect();await pause(950);
+      assert.equal((await collect()).request.trigger,'自动');
+      assert.equal((await collect()).request,undefined);
+      await move(second+'?extensionView=1');
+      assert.equal((await collect()).state,'outside');
+      await move(origin+'/c/bad');
+      assert.equal((await collect()).state,'outside');
+      await move(second);
+      assert.equal((await run(inWorkbench({url:first.replace('127.0.0.1','localhost')},()=>true))).state,'outside');
+      await invoke(()=>window.__agyTab.destroy());
+      console.log('通过同窗切换、首页返回、草稿保留、过期响应隔离、自动预测和工作台边界检查');
+    }finally{server.close()}
     if(fs.existsSync(path.join(__dirname,'demo.html'))){
       await c.call('Emulation.setDeviceMetricsOverride',{width:1040,height:585,deviceScaleFactor:2,mobile:false});
       await c.call('Page.navigate',{url:require('node:url').pathToFileURL(path.join(__dirname,'demo.html')).href});

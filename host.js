@@ -123,9 +123,18 @@ async function poll(page){
   page.polling=true;
   try{
     const r=await invoke(page,id=>window.__agyTab?.owner===id?window.__agyTab.collect():{install:true});
-    if(r?.install){
-      const editor=await invoke(page,install,page.wake,snapshot());
-      report(editor?'已挂载':'等待输入框');
+    if(r?.state==='outside'){
+      if(page.mounted!==null){
+        page.mounted=null;
+        if(![...pages.values()].some(p=>p.mounted))report('等待对话');
+      }
+      return;
+    }
+    const editor=r?.install?await invoke(page,install,page.wake,snapshot()):r?.mounted;
+    if(typeof editor==='boolean'&&(r?.install||editor!==page.mounted)){
+      page.mounted=editor;
+      if(editor)report('已挂载');
+      else if(![...pages.values()].some(p=>p.mounted))report('等待输入框');
     }
     if(r?.events?.length){
       const before=local.rev;

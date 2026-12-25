@@ -180,12 +180,14 @@ async function evaluate(target, expression) {
 }
 
 function inWorkbench(target, fn, ...args) {
+  // 同一工作台通过 history 切换 /c/<会话>，连接不变。两端都须通过工作台校验。
+  if(!isWorkbench(target.url))return '({state:"outside"})';
   const guard = '(' + isWorkbench.toString() + ')';
   const url = JSON.stringify(target.url);
   const code = '(' + fn.toString() + ')(' + args.map((arg) => JSON.stringify(arg)).join(',') + ')';
   return '(() => { const now = new URL(location.href), then = new URL(' + url + ');' +
     'if (window !== top || !' + guard + '(now.href) || now.protocol !== then.protocol || now.host !== then.host' +
-    ' || (now.protocol !== "https:" && now.pathname !== then.pathname)) return {state:"outside"};' +
+    ' || (now.protocol !== "http:" && now.protocol !== "https:" && now.pathname !== then.pathname)) return {state:"outside"};' +
     'return ' + code + '; })()';
 }
 
