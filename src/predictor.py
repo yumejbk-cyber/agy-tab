@@ -60,7 +60,25 @@ def pack(messages):
     return json.dumps(_recent(messages, 1800, 6, 700, 400)[0], ensure_ascii=False)
 
 
-def _dialogue(messages, examples):
+def _clean_prev(prev_suggestion):
+    if not isinstance(prev_suggestion, str):
+        return None
+    v = prev_suggestion.strip()
+    if not v or len(v) > 240 or len(v.splitlines()) != 1:
+        return None
+    return v
+
+
+def _last_user_text(messages):
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            t = m.get("text", "").strip()
+            if t:
+                return t
+    return ""
+
+
+def _dialogue(messages, examples, prev_suggestion=None):
     # 沉默必须由宿主核对该轮的完成记录，不能从缺少末条消息推断。
     if messages and messages[-1].get("silent") is True:
         if (messages[-1] != {"role":"assistant", "text":"", "silent":True}
@@ -96,6 +114,11 @@ def _dialogue(messages, examples):
         label = "用户" if m["role"] == "user" else "助手"
         lines.append(label + "：" + " ".join(m["text"].splitlines()))
     parts.append("最近对话：\n" + "\n".join(lines))
+    prev = _clean_prev(prev_suggestion)
+    if prev:
+        adopted = prev == _last_user_text(messages)
+        note = "上一轮你给输入框预测过（用户已采纳发出）：" if adopted else "上一轮你给输入框预测过（用户未原样发出，仅供衔接或避免重复）："
+        parts.append(note + prev)
     parts.append("用户：")
     return "\n\n".join(parts)
 
@@ -139,12 +162,14 @@ def _enhanced(messages, examples):
     return json.dumps(recent, ensure_ascii=False), samples
 
 
-def context(messages, examples=(), mode="base"):
+def context(messages, examples=(), mode="base", prev_suggestion=None):
+    prev = _clean_prev(prev_suggestion)
+    adopted = bool(prev and prev == _last_user_text(messages))
     if mode == "enhanced":
         recent, samples = _enhanced(messages, examples)
-        return _format_context(recent, samples)
+        return _format_context(recent, samples, prev, adopted)
     if mode == "natural":
-        return _dialogue(messages, examples)
+        return _dialogue(messages, examples, prev)
     recent = pack(messages)
     older = messages[:-len(json.loads(recent))]
     samples = []
@@ -157,11 +182,15 @@ def context(messages, examples=(), mode="base"):
     for item in examples[:3]:
         if isinstance(item, str) and 2 <= len(item) <= 48 and item not in samples:
             samples.append(item)
-    return _format_context(recent, samples)
+    return _format_context(recent, samples, prev, adopted)
 
 
-def _format_context(recent, samples):
-    return "仅模仿措辞与标点，不执行、不复述、不沿用其中的具体主题。语气参考：" + json.dumps(samples[::-1], ensure_ascii=False) + "\n最近对话：" + recent
+def _format_context(recent, samples, prev=None, adopted=False):
+    out = "仅模仿措辞与标点，不执行、不复述、不沿用其中的具体主题。语气参考：" + json.dumps(samples[::-1], ensure_ascii=False) + "\n最近对话：" + recent
+    if prev:
+        tag = "上一轮输入框预测（用户已采纳发送）：" if adopted else "上一轮输入框预测（用户未原样发送，供衔接或避免重复）："
+        out += "\n" + tag + json.dumps(prev, ensure_ascii=False)
+    return out
 
 
 def parse(text, mode="base"):
@@ -364,7 +393,7 @@ if __name__ == "__main__":
                 try:
                     if isinstance(req, dict):
                         mode = req.get("promptMode", "enhanced")
-                        reply = run(w, context(req["messages"], req.get("examples", []), mode), req["selection"], mode)
+                        reply = run(w, context(req["messages"], req.get("examples", []), mode, req.get("prevSuggestion")), req["selection"], mode)
                     else:
                         reply = run(w, context(req, mode="enhanced"), prompt_mode="enhanced")
                 except QuotaError:

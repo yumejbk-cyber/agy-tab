@@ -35,7 +35,7 @@ module.exports = function install(owner,wakeName,initial) {
   document.head.append(style);
   let current, path, armed=false, due=0, pending=null, ghost, composing=false, serial=0, last=Date.now();
   const visible = n => n?.isConnected && n.getClientRects().length && n.offsetWidth>0;
-  const empty = e => !e.textContent.replace(/[\u200b\ufeff]/g,'') && !e.querySelector('img,[contenteditable=false]');
+  const empty = e => !e.textContent.replace(/[\u200b-\u200d\ufeff\r\n]/g,'') && !e.querySelector('img,[contenteditable=false]');
   const running = e => [...e.closest(box).querySelectorAll(busy)].some(visible) ||
     !!e.closest(view)?.querySelector('[data-streaming=true],[data-is-streaming=true],[data-testid=streaming-response]');
   let manual=false, retries=0, notice, hide, previous='', submitted=0;
@@ -91,9 +91,15 @@ module.exports = function install(owner,wakeName,initial) {
     }
   }
   let lookup, candidate, visit=0;
-  function cancel(leaving=false){
+  const trace=[];
+  function log(ev,extra={}){
+    trace.push({t:Date.now(),ev,p:!!pending,pt:!!pending?.text,g:!!ghost,emp:current?empty(current):null,cmp:composing,...extra});
+    if(trace.length>30)trace.shift();
+  }
+  function cancel(leaving=false,reason=''){
     // 切页和编辑器卸载只撤掉当前显示。主动丢弃、采纳及新一轮则同步撤销旧记录。
     const item=pending||candidate;
+    if(item||reason)log('cancel',{leaving,reason});
     if(!leaving&&item)emit({type:'forget',id:item.id});
     lookup=candidate=null;
     manual=false;retries=0;armed=false;due=0;pending=null;conceal();
@@ -178,7 +184,7 @@ module.exports = function install(owner,wakeName,initial) {
     if(panel && section==='prefs')refresh();
     restore();
   }
-  const plain=e=>e.textContent.replace(/[\u200b\ufeff]/g,'');
+  const plain=e=>e.textContent.replace(/[\u200b-\u200d\ufeff]/g,'');
   function lastUser(){
     return [...current.closest(view).querySelectorAll('[data-testid=user-message-content]')].at(-1);
   }
@@ -257,19 +263,21 @@ module.exports = function install(owner,wakeName,initial) {
   // 仅在普通纯文本末尾续写。中间编辑、选区、附件和中文组词交由宿主处理。
   function suffix(){
     if(!pending?.text||!current||composing)return '';
+    if(empty(current))return pending.text;
     const typed=plain(current);
-    if(!typed)return empty(current)?pending.text:'';
+    if(!typed)return '';
     if(!prefs.prefix||!pending.text.startsWith(typed)||current.querySelector('img,[contenteditable=false],pre,code')||
        current.querySelectorAll('p').length>1||current.scrollTop||current.scrollLeft)return '';
     const sel=window.getSelection();
     if(!sel?.isCollapsed || !sel.rangeCount || !current.contains(sel.anchorNode))return '';
     const r=sel.getRangeAt(0).cloneRange();
     r.selectNodeContents(current);r.setEnd(sel.anchorNode,sel.anchorOffset);
-    if(r.toString().replace(/[\u200b\ufeff]/g,'')!==typed)return '';
+    if(r.toString().replace(/[\u200b-\u200d\ufeff]/g,'')!==typed)return '';
     return pending.text.slice(typed.length);
   }
   function place(){
     if(!ghost)return;
+    if(empty(current))return size();
     const typed=plain(current);
     if(!typed)return size();
     const selection=getSelection();
@@ -287,14 +295,14 @@ module.exports = function install(owner,wakeName,initial) {
   function restore(){
     if(!pending||!current||closed)return;
     if(composing||document.hidden){conceal();return}
-    if(!sameTurn()){cancel(path!==location.href||!visible(current));return}
+    if(!sameTurn()){cancel(path!==location.href||!visible(current),'sameTurn');return}
     if(!pending.text){
       if(!empty(current))return conceal();
       if(!notice?.isConnected)hint('预测中',65000,true);
       return;
     }
     const rest=suffix();
-    if(!rest){conceal();return}
+    if(!rest){if(ghost)log('hide',{len:plain(current).length});conceal();return}
     if(ghost?.isConnected && ghost.firstChild.data===rest)return;
     conceal();
     const wrap=current.parentElement;
@@ -388,6 +396,12 @@ module.exports = function install(owner,wakeName,initial) {
       (n.matches(busy+', [data-testid=user-message], [data-testid=agent-response], [data-lexical-editor]')||
        n.querySelector(busy+', [data-testid=user-message], [data-testid=agent-response], [data-lexical-editor]')))))wake(60);
   });
+  const editorWatch=new MutationObserver(()=>{
+    if(!current||prefs.mode==='off'||composing)return;
+    if(empty(current)&&!sent){accepted=null;hand=false;dirty=false}
+    if(pending)queueMicrotask(restore);
+    else if(empty(current))wake(120);
+  });
   function clearTurn(){
     assisted.clear();
     previous='';submitted=0;lastAuto=sent=accepted=null;hand=dirty=false;closePanel();
@@ -399,10 +413,11 @@ module.exports = function install(owner,wakeName,initial) {
       const carry=!changed&&armed,remaining=due;
       if(changed||!e||!pending)cancel(true);else conceal();
       if(!changed&&remaining&&e&&empty(e))due=remaining;
-      composing=false;ro.disconnect();watch.disconnect();current=e;path=location.href;
+      composing=false;ro.disconnect();watch.disconnect();editorWatch.disconnect();current=e;path=location.href;
       if(e){
         if(!pending&&!carry&&!due&&/^https?:$/.test(location.protocol))lookup={token:session+':'+ ++visit};
         ro.observe(e);
+        editorWatch.observe(e,{childList:true,characterData:true,subtree:true});
         watch.observe(e.closest(view),{childList:true,subtree:true,attributes:true,
           attributeFilter:['data-streaming','data-is-streaming','data-testid','aria-label']});
       }
@@ -414,7 +429,7 @@ module.exports = function install(owner,wakeName,initial) {
   // SPA 不一定重建输入框。立刻撤销旧请求，处理在两次宿主轮询之间切走又返回的情形。
   function routeChanged(){
     if(path===location.href)return;
-    cancel(true);clearTurn();ro.disconnect();watch.disconnect();
+    cancel(true);clearTurn();ro.disconnect();watch.disconnect();editorWatch.disconnect();
     current=null;path=undefined;composing=false;
     wake(0);
   }
@@ -500,20 +515,50 @@ module.exports = function install(owner,wakeName,initial) {
     if(!panel?.contains(ev.target)&&current?.closest(box)?.contains(ev.target)&&
       ev.target.closest?.('[data-testid=send-button],[data-testid=input-send-button],button[aria-label^="发送消息"],button[aria-label^="Send message" i]'))mark();
   });
-  on('compositionstart',ev=>{if(current?.contains(ev.target)){composing=true;conceal()}});
-  on('compositionend',()=>{composing=false;queueMicrotask(restore)});
-  on('selectionchange',()=>{if(pending?.text&&!composing&&current&&!empty(current))restore()});
+  let compCanceled=false,compCommitted=false,compTimer,commitTimer,restoreTimer;
+  const scheduleRestore=()=>{
+    queueMicrotask(restore);
+    if(typeof requestAnimationFrame==='function')requestAnimationFrame(()=>restore());
+    clearTimeout(restoreTimer);
+    if(pending?.text&&!composing)restoreTimer=setTimeout(restore,60);
+  };
+  on('compositionstart',ev=>{
+    if(current?.contains(ev.target)){
+      composing=true;compCanceled=false;compCommitted=false;clearTimeout(compTimer);clearTimeout(commitTimer);
+      log('compStart');conceal();
+    }
+  });
+  on('compositionend',ev=>{
+    composing=false;
+    compCanceled=!ev.data;
+    compCommitted=!!ev.data;
+    clearTimeout(compTimer);clearTimeout(commitTimer);
+    if(compCanceled)compTimer=setTimeout(()=>{compCanceled=false},150);
+    if(compCommitted)commitTimer=setTimeout(()=>{compCommitted=false},60);
+    log('compEnd',{hasData:!!ev.data});
+    scheduleRestore();
+  });
+  on('selectionchange',()=>{if(pending?.text&&!composing&&current)restore()});
   on('visibilitychange',()=>{if(document.hidden)conceal();else wake()});
   for(const event of ['beforeinput','input','paste','drop','cut'])on(event,ev=>{
     if(!current?.contains(ev.target)||prefs.mode==='off')return;
+    if(event==='input'&&ev.isComposing===false)composing=false;
+    if(event==='beforeinput'&&ev.inputType&&!/delete/i.test(ev.inputType))compCanceled=false;
     conceal();
     if(!ev.isTrusted||event==='paste'||event==='drop'||/paste|drop|history|replacement/i.test(ev.inputType||''))dirty=true;
     if(event==='beforeinput'&&ev.isTrusted&&empty(current)&&/^(insertText|insertCompositionText)$/.test(ev.inputType))hand=true;
-    if(event==='input'&&!composing){
-      if(empty(current)&&!sent){accepted=null;hand=false;dirty=false}
-      queueMicrotask(restore);
+    if(!composing){
+      if(event==='input'&&empty(current)&&!sent){accepted=null;hand=false;dirty=false}
+      scheduleRestore();
       if(!pending && empty(current))wake(120);
     }
+  });
+  on('keyup',ev=>{
+    if(!current?.contains(ev.target)||prefs.mode==='off')return;
+    if(ev.isComposing||ev.keyCode===229||ev.key==='Process')return;
+    if(composing&&empty(current))composing=false;
+    if(empty(current)&&!sent){accepted=null;hand=false;dirty=false}
+    if(pending&&!composing)scheduleRestore();
   });
   on('keydown',ev=>{
     if(panel){
@@ -521,14 +566,21 @@ module.exports = function install(owner,wakeName,initial) {
       if(ev.composedPath().includes(panel))return;
     }
     if(ev.key==='Escape'&&!composing&&!ev.isComposing&&ev.keyCode!==229){
+      if(compCanceled){compCanceled=false;log('escIgnored');scheduleRestore();return}
       if(background()&&current&&path===location.href)emit({type:'unwatch',chat:chat()});
-      submitted=0;cancel();return;
+      submitted=0;cancel(false,'escape');return;
     }
+    if(composing&&ev.isComposing===false&&ev.keyCode!==229&&ev.key!=='Process')composing=false;
     if(!current?.contains(ev.target)||ev.isComposing||composing||ev.keyCode===229||ev.repeat)return;
+    if(ev.key!=='Escape')compCanceled=false;
     if(ev.altKey&&ev.code==='Period'&&!ev.ctrlKey&&!ev.metaKey){
       ev.preventDefault();ev.stopImmediatePropagation();openPanel();return;
     }
-    if(ev.key==='Enter'&&!ev.shiftKey&&!ev.altKey)mark();
+    if(ev.key==='Enter'&&!ev.shiftKey&&!ev.altKey){
+      if(compCommitted){compCommitted=false;return}
+      mark();
+    }
+    if(ev.key!=='Enter')compCommitted=false;
     if(ev.altKey&&ev.code==='Slash'&&!ev.ctrlKey&&!ev.metaKey&&!ev.shiftKey&&empty(current)&&!running(current)){
       ev.preventDefault();ev.stopImmediatePropagation();
       if(prefs.mode==='off'){hint('已暂停 · Alt + . 打开设置');return}
@@ -732,10 +784,10 @@ module.exports = function install(owner,wakeName,initial) {
 
   const timer=setInterval(()=>{if(Date.now()-last>20000)destroy()},5000);
   function destroy(){
-    closed=true;clearTimeout(waker);cancel(true);closePanel();watch.disconnect();ro.disconnect();
+    closed=true;clearTimeout(waker);clearTimeout(compTimer);clearTimeout(commitTimer);clearTimeout(restoreTimer);cancel(true,'destroy');closePanel();watch.disconnect();editorWatch.disconnect();ro.disconnect();
     events.abort();clearInterval(timer);style.remove();delete window.__agyTab;
   }
-  window.__agyTab={owner,tick,collect,sync,ready,show,recall,destroy};
+  window.__agyTab={owner,tick,collect,sync,ready,show,recall,destroy,diag:()=>trace.slice()};
   // 热升级只在同页、同轮、未开始编辑时接回旧版仍可见的建议。
   const carry=window.__agyTabUpgrade;
   if(carry){

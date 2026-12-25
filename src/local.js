@@ -131,18 +131,29 @@ class Local {
     this.save();
   }
 }
-// 窗口分别管理待处理请求，只共享已完成的建议。
+// 窗口分别管理待处理请求，只共享已完成的建议与各对话上一轮已展示预测（仅内存）。
 class Suggestions {
-  constructor(invoke,background=new Background(),items=new Map()){
-    this.items=items;this.invoke=invoke;this.background=background;
+  constructor(invoke,background=new Background(),items=new Map(),history=new Map()){
+    this.items=items;this.invoke=invoke;this.background=background;this.history=history;
     this.inflight=new Map();this.chat=null;this.visit=null;
+    for(const [chat,item] of items)if(item?.shown&&item?.text)this.remember(chat,item.text);
   }
-  clear(){this.items.clear();this.inflight.clear();this.background.jobs.clear()}
+  clear(){this.items.clear();this.inflight.clear();this.background.jobs.clear();this.history.clear()}
+  remember(chat,text){
+    if(!chat||typeof text!=='string'||!text||text.length>240)return;
+    this.history.delete(chat);
+    this.history.set(chat,text);
+    if(this.history.size>32)this.history.delete(this.history.keys().next().value);
+  }
+  lastFor(chat){
+    return (chat&&this.history.get(chat))||null;
+  }
   save(chat,req,text,shown){
     if(!chat||!text||!req.turn)return;
     this.items.delete(chat);
     this.items.set(chat,{id:req.id,turn:req.turn,model:JSON.stringify(req.selection),background:!!req.background,
       text,shown});
+    if(shown)this.remember(chat,text);
     if(this.items.size>32)this.items.delete(this.items.keys().next().value);
   }
   update(event,enabled){
@@ -164,7 +175,7 @@ class Suggestions {
       if(event.type==='forget'){
         this.items.delete(chat);
         if(item.background)this.background.jobs.delete(chat);
-      }else if(!item.shown){item.shown=true;this.items.changed?.()}
+      }else if(!item.shown){item.shown=true;this.remember(chat,item.text);this.items.changed?.()}
       break;
     }
   }

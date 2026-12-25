@@ -39,6 +39,7 @@ if(fs.existsSync(lock)){
 fs.writeFileSync(lock,String(process.pid),{flag:'wx'});
 const saved=new SavedSuggestions(dir,local);
 const bg=new Background(undefined,saved.jobs);
+const prevHistory=new Map();
 function owns(){try{return fs.readFileSync(lock,'utf8')===String(process.pid)}catch{return false}}
 function fail(proc){
   if(proc!==child)return;
@@ -63,7 +64,7 @@ function start(){
   proc.on('exit',()=>fail(proc));
   return proc;
 }
-function predict(messages,selection){
+function predict(messages,selection,prevSuggestion=null){
   clearTimeout(idle);
   const proc=child||start();
   report('预测中',{model:selection.name,promptMode:local.prefs.promptMode,level:selection.level,usage:null,seconds:null,
@@ -78,7 +79,9 @@ function predict(messages,selection){
       idle.unref();
       resolve(result);
     };
-    proc.stdin.write(JSON.stringify({messages,selection,promptMode:local.prefs.promptMode,examples:local.examples(messages)})+'\n');
+    const payload={messages,selection,promptMode:local.prefs.promptMode,examples:local.examples(messages)};
+    if(prevSuggestion)payload.prevSuggestion=prevSuggestion;
+    proc.stdin.write(JSON.stringify(payload)+'\n');
   });
 }
 function invoke(page,fn,...args){
@@ -114,7 +117,7 @@ async function runJob({page,req}){
   if(valid!==true)return deliver(page,id,null,'输入状态已变化');
   if(closing||local.prefs.mode==='off'||(trigger==='自动'&&local.prefs.mode!=='auto'))return deliver(page,id,null,'已暂停');
   const start=Date.now();
-  const result=await predict(messages,actual);
+  const result=await predict(messages,actual,page.cache.lastFor(req.chat));
   if(!result||result.error){
     const count=(limit?.count||0)+1;
     const quota=result?.error==='quota';
@@ -216,7 +219,7 @@ async function main(){
           const c=await connect(t);
           pages.set(t.socket,{t,c});
           const page=pages.get(t.socket);
-          page.cache=new Suggestions((fn,...args)=>invoke(page,fn,...args),bg,saved);
+          page.cache=new Suggestions((fn,...args)=>invoke(page,fn,...args),bg,saved,prevHistory);
           c.on('close',()=>pages.delete(t.socket));
           page.wake='__agtWake'+randomUUID().replaceAll('-','');
           c.on('Runtime.bindingCalled',({name})=>{

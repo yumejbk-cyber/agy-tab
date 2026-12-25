@@ -177,6 +177,18 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             p._enhanced(rows[-1:],[])
 
+    def test_prev_suggestion_context(self):
+        msgs = [{"role": "user", "text": "那你先测一下"}, {"role": "assistant", "text": "测完了，全绿。"}]
+        for mode in ("base", "enhanced", "tuned", "natural"):
+            plain = p.context(msgs, mode=mode)
+            self.assertNotIn("上一轮", plain)
+            unadopted = p.context(msgs, mode=mode, prev_suggestion="先别改代码")
+            self.assertIn("未原样发", unadopted)
+            self.assertIn("先别改代码", unadopted)
+            adopted = p.context(msgs, mode=mode, prev_suggestion="那你先测一下")
+            self.assertIn("已采纳发", adopted)
+            self.assertEqual(p.context(msgs, mode=mode, prev_suggestion="非法\n换行"), plain)
+
     def test_mock(self):
         class Fake:
             def call(self, method, **kw):

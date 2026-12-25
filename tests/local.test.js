@@ -345,3 +345,21 @@ test('活人版只认本轮明确完成的空回复，排除误判、旧记录�
   bg.track({...input,at:at+10000},at+10000);
   write(ask,answer);assert.equal(probe(),undefined);
 });
+
+test('同对话记住上一轮已展示预测，不串对话，清空时同步清除',()=>{
+  const s=new Suggestions(async()=>true);
+  const c1='/c/11111111-2222-3333-4444-555566667777',c2='/c/22222222-2222-3333-4444-555566667777';
+  const req={id:'r1',turn:'t1',selection:{name:'Gemini Neon',level:'medium'}};
+  s.save(c1,req,'未展示先不记',false);
+  assert.equal(s.lastFor(c1),null);
+  s.update({type:'shown',id:'r1'});
+  assert.equal(s.lastFor(c1),'未展示先不记');
+  assert.equal(s.lastFor(c2),null);
+  // 发送新消息或丢弃旧候选（forget）时仍保留上一轮已展示预测供下一轮参考
+  s.update({type:'forget',id:'r1'});
+  assert.equal(s.lastFor(c1),'未展示先不记');
+  s.save(c1,{...req,id:'r2',turn:'t2'},'这一轮直接展示',true);
+  assert.equal(s.lastFor(c1),'这一轮直接展示');
+  s.clear();
+  assert.equal(s.lastFor(c1),null);
+});

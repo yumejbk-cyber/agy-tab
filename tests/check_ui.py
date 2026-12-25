@@ -97,7 +97,23 @@ menu().querySelector('#clear-cache').click();ok(!t.collect().events.some(x=>x.ty
 menu().querySelector('#clear-cache').click();ok(t.collect().events.some(x=>x.type==='clearCache'));
 menu().querySelector('[data-mode=manual]').click();key('Escape');ok(!menu());
 b.append(stop);t.tick();stop.remove();t.tick();now+=3000;ok(!t.tick());
-id=ask();t.show(id,'试一下');ok(!!ghost());key('Escape');
+id=ask();t.show(id,'试一下');ok(!!ghost());
+e.dispatchEvent(new Event('beforeinput',{bubbles:true}));e.textContent='杂字';ok(!ghost());
+e.dispatchEvent(new Event('beforeinput',{bubbles:true}));e.innerHTML='<p><br></p>';document.dispatchEvent(new Event('selectionchange'));
+ok(ghost()?.firstChild.data==='试一下');
+e.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));ok(!ghost());
+e.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:''}));
+key('Escape');t.tick();ok(ghost()?.firstChild.data==='试一下');
+key('Escape');ok(!ghost());
+id=ask();t.show(id,'换行残渣恢复');e.textContent=String.fromCharCode(10);
+e.dispatchEvent(new KeyboardEvent('keyup',{bubbles:true,key:'Backspace'}));t.tick();
+ok(ghost()?.firstChild.data==='换行残渣恢复');
+e.textContent='草稿';e.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+e.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:''}));
+key('Escape');e.innerHTML='<br>';e.dispatchEvent(new KeyboardEvent('keyup',{bubbles:true,key:'Backspace'}));t.tick();
+ok(ghost()?.firstChild.data==='换行残渣恢复');
+ok(Array.isArray(t.diag())&&!JSON.stringify(t.diag()).includes('换行残渣恢复'));
+key('Escape');
 e.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));ok(!!menu());
 menu().querySelector('[data-mode=off]').click();key('Escape');key('/',{code:'Slash',altKey:true});ok(!t.tick());
 key('.',{code:'Period',altKey:true});menu().querySelector('[data-mode=auto]').click();
@@ -114,4 +130,4 @@ with tempfile.TemporaryDirectory() as d:
     proc=subprocess.run([r'C:\Program Files\Google\Chrome\Application\chrome.exe','--headless','--disable-gpu','--no-first-run','--disable-background-networking','--user-data-dir='+d+'/edge','--dump-dom',f.as_uri()],capture_output=True,timeout=25,creationflags=subprocess.CREATE_NO_WINDOW)
     out=proc.stdout.decode('utf8')
     print(out.split('<title>')[-1].split('</title>')[0])
-    assert '<title>通过85</title>' in out
+    assert '<title>通过93</title>' in out
