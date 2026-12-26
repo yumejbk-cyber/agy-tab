@@ -132,6 +132,34 @@ class Local {
     this.save();
   }
 }
+const sensitiveGoal=/https?:\/\/|[a-z]:[\\/]|@\S+\.|密码|密钥|验证码|身份证|银行卡|password|api[_ -]?key|bearer\s|[\w-]{32,}/i;
+
+// 已确认的改写或转述中只挖掉一段完整原稿。不能安全定位时跳过整条，避免拼错否定或改口。
+function draftSpan(message,previous){
+  if(!['edited','overlap'].includes(message.origin)||message.text.length>900)return null;
+  const {text}=message;
+  let span=message.draftSpan;
+  if(span===undefined&&previous){
+    const index=text.indexOf(previous);
+    span=[index,index+previous.length];
+  }
+  if(!Array.isArray(span)||span.length!==2||!span.every(Number.isInteger))return null;
+  const [start,end]=span;
+  if(start<0||end>text.length||end<=start||end-start>240)return null;
+  const original=text.slice(start,end);
+  if(message.origin==='overlap'&&original.length<8)return null;
+  if(text.indexOf(original)!==start||text.lastIndexOf(original)!==start)return null;
+  return [start,end];
+}
+function userPart(text,span){
+  if(!span||sensitiveGoal.test(text))return null;
+  const [start,end]=span;
+  const left=text.slice(0,start),right=text.slice(end);
+  if(!/[\p{L}\p{N}]/u.test(left+right))return null;
+  const part=left+'〔灰字略〕'+right;
+  return part.length<=900&&!sensitiveGoal.test(part)?part:null;
+}
+
 // 只保留当前会话曾经可见的用户原话，不把模型生成的解释或建议作为目标写回。
 // 不按主题筛选。窗口前移时保留开头和近况，由模型判断两者的关系。
 class GoalMemory {
@@ -144,17 +172,23 @@ class GoalMemory {
     const present=new Set(current.map(m=>m.text));
     const history=new Set(saved?.rows);
     // 切回对话时页面的采纳标记可能已丢失，记住本进程确认过的采纳稿，避免再当原话收录。
-    const assisted=new Set(saved?.assisted);
+    const assisted=new Map(saved?.assisted);
     const mark=text=>createHash('sha256').update(text).digest('hex');
     const drafts=[previous,trace?.older?.text].filter(Boolean);
     const matches=text=>drafts.some(s=>text===s||s.length>=8&&text.includes(s));
-    for(const m of current)if(m.assisted||m.excludeGoal||matches(m.text)){
-      assisted.add(mark(m.text));
-      if(assisted.size>48)assisted.delete(assisted.values().next().value);
+    for(const m of current){
+      delete m.goalFragment;
+      const key=mark(m.text);
+      if(m.assisted||m.excludeGoal||matches(m.text)||assisted.has(key)){
+        const span=draftSpan(m,m===current.at(-1)?previous:null)||assisted.get(key)||null;
+        assisted.delete(key);
+        assisted.set(key,span);
+        if(assisted.size>48)assisted.delete(assisted.keys().next().value);
+      }
+      delete m.draftSpan;
     }
     const add=text=>{
-      if(!text||matches(text)||text.length>900||assisted.has(mark(text))||
-         /https?:\/\/|[a-z]:[\\/]|@\S+\.|密码|密钥|验证码|身份证|银行卡|password|api[_ -]?key|bearer\s|[\w-]{32,}/i.test(text))return;
+      if(!text||matches(text)||text.length>900||assisted.has(mark(text))||sensitiveGoal.test(text))return;
       history.delete(text);
       history.add(text);
     };
@@ -162,8 +196,15 @@ class GoalMemory {
     for(const m of current){
       history.delete(m.text);
       // 重合只用于排除学习。相同文字不能证明本轮按过 Tab。
-      if(assisted.has(mark(m.text)))m.excludeGoal=true;
-      else add(m.text);
+      const key=mark(m.text);
+      if(!assisted.has(key)){add(m.text);continue}
+      m.excludeGoal=true;
+      const part=userPart(m.text,assisted.get(key));
+      if(part&&!matches(part)&&!assisted.has(mark(part))){
+        m.goalFragment=part;
+        present.add(part);
+        add(part);
+      }
     }
     const all=[...history];
     const kept=all.length>48?[...all.slice(0,8),...all.slice(-40)]:all;
@@ -189,7 +230,8 @@ class Suggestions {
     const prior=this.history.get(chat);
     if(prior&&prior.id===id)return;
     // 同一轮改预测不推进轮次。仅有发送或原文重合证据的旧稿可以再保留一轮。
-    const older=prior?.turn===turn?prior?.older:prior?.kind?{kind:prior.kind,text:prior.text}:null;
+    const keep=prior?.kind&&prior.kind!=='typed';
+    const older=prior?.turn===turn?prior?.older:keep?{kind:prior.kind,text:prior.text}:null;
     this.history.delete(chat);
     this.history.set(chat,{id,turn,text,older});
     if(this.history.size>32)this.history.delete(this.history.keys().next().value);
@@ -211,7 +253,7 @@ class Suggestions {
     if(this.items.size>32)this.items.delete(this.items.keys().next().value);
   }
   update(event,enabled){
-    if(['direct','edited','overlap'].includes(event.type)){
+    if(['direct','edited','overlap','typed'].includes(event.type)){
       // 采纳后候选已撤掉。只关联本进程见过的那条展示编号，绝不按消息文本猜测。
       const last=validChat(event.chat)&&this.history.get(event.chat);
       if(last&&last.id===event.id&&!last.kind)last.kind=event.type;

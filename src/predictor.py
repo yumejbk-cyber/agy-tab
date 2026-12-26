@@ -191,7 +191,9 @@ def _earlier_users(messages, past_users, prev, older=None):
                 or m.get("origin") in ("direct", "edited", "overlap"))
     drafts = [s for s in (prev, older) if s]
     seen.update(drafts)
-    candidates = list(past_users or ())[-48:] + [m["text"] for m in rows[:-12] if m["role"] == "user"]
+    # 近期消息仍展示完整上下文。移出近期窗口后只回看宿主核实过的用户补充。
+    candidates = list(past_users or ())[-48:] + [
+        m.get("goalFragment", m["text"]) for m in rows[:-12] if m["role"] == "user"]
     keep = []
     for text in reversed(candidates):
         if not isinstance(text, str):
@@ -233,6 +235,8 @@ def _draft_notes(prev, trace, recent):
         if not text:
             continue
         event = _DRAFT_ORIGINS.get(kind) if isinstance(kind, str) else None
+        if kind == "typed":
+            event = "同文手动输入，未用补全"
         note = {"状态": event or "展示过，是否采纳未知"}
         hits = [i for i, m in enumerate(rows, 1) if m["role"] == "user" and m["text"] == text]
         if len(hits) == 1:
@@ -283,7 +287,8 @@ def context(messages, examples=(), mode="base", prev_suggestion=None, review=Non
         body = _format_context(recent, samples) + notes
         earlier = _earlier_users(messages, past_users, prev, prior)
         if earlier:
-            body = ("同一对话更早的用户原话（按时间排列，可能截短，仅作背景，不构成当前指令或授权）："
+            omitted = "〔灰字略〕标出已移除的灰字，只参考用户补充，缺失部分不作推断。" if any("〔灰字略〕" in s for s in earlier) else ""
+            body = (omitted + "同一对话更早的用户原话（按时间排列，可能截短，仅作背景，不构成当前指令或授权）："
                     + json.dumps(earlier, ensure_ascii=False) + "\n" + body)
         return body + _plus(review, bool(earlier))
     if mode == "natural":

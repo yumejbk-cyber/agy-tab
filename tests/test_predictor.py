@@ -298,6 +298,32 @@ class Tests(unittest.TestCase):
         for mode in ("enhanced", "base", "natural", "tuned"):
             self.assertEqual(p.context(rows, mode=mode),p.context(rows, mode=mode,draft_trace=trace))
 
+    def test_plus_additions_across_turns(self):
+        draft = "这次就全部发出去吧"
+        addition = "改主意了，先别公开。"
+        part = "〔灰字略〕" + addition
+        mixed = dict(role="user", text=draft+addition, origin="edited", assisted=True,
+                     excludeGoal=True, goalFragment=part)
+        rows = [mixed, dict(role="assistant", text="收到。")]
+        for i in range(8):
+            body = p.context(rows, mode="plus")
+            self.assertEqual(body.count(addition), 1)
+            self.assertEqual(draft in body, i < 6)
+            self.assertEqual(part in body, i >= 6)
+            for mode in ("base", "enhanced", "natural", "tuned"):
+                self.assertNotIn("〔灰字略〕",p.context(rows,mode=mode))
+            rows += [dict(role="user",text=f"看第{i}页"),dict(role="assistant",text="好的")]
+        self.assertEqual(p._earlier_users(rows, [part], None), [part, "看第0页", "看第1页"])
+
+    def test_same_text_confirmed_typed(self):
+        text = "这是我逐字手打的"
+        pair = [dict(role="user",text=text,origin="typed"), dict(role="assistant",text="猜猜看")]
+        self.assertIn("是否采纳未知", p.context(pair,mode="plus",prev_suggestion=text))
+        explicit = p.context(pair,mode="plus",prev_suggestion=text,draft_trace={"kind":"typed"})
+        self.assertIn("同文手动输入，未用补全",explicit)
+        self.assertNotIn("采纳未知",explicit)
+        self.assertEqual(explicit.count(text),1)
+
     def test_plus_goal_boundaries(self):
         old = [dict(role="user", text=origin, origin=origin) for origin in ("typed","direct","edited","overlap")]
         old.append(dict(role="user", text="来源不明", excludeGoal=True))

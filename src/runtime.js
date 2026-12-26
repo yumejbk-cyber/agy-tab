@@ -160,6 +160,7 @@ module.exports = function install(owner,wakeName,initial) {
       const row={role:user?'user':'assistant',text:item.text};
       const origin=!brief&&user&&prefs.promptMode==='plus'?sourceFor(n,item.text):null;
       if(origin?.kind)row.origin=origin.kind;
+      if(origin?.span)row.draftSpan=origin.span;
       if(origin?.assisted||(user&&assisted.has(item.text)&&prefs.promptMode!=='plus'))row.assisted=true;
       if(!brief&&user&&prefs.promptMode==='plus'&&assisted.has(item.text))row.excludeGoal=true;
       rows.push(row);
@@ -267,11 +268,18 @@ module.exports = function install(owner,wakeName,initial) {
       }
     }else if(embedded){
       emit({type:'overlap',id:draft.id,chat:chat()});
+    }else if(kind==='typed'&&draft&&raw===draft.text){
+      emit({type:'typed',id:draft.id,chat:chat()});
     }else if(sent.learn && prefs.learn && !assisted.has(raw)&&raw!==draft?.text){
       emit({type:'sample',text:raw,topic:sent.topic});
     }
     if(plus&&(kind||sent.accepted)){
-      origins.set(node,{text:clipText(raw),kind,assisted:!!sent.accepted||!!embedded});
+      // 只传完整原稿在已发送正文中的区间，不把被删掉的文字另存一份。
+      const source=sent.accepted?.text||draft?.text;
+      const start=source?raw.indexOf(source):-1;
+      const span=(kind==='edited'||kind==='overlap')&&raw.length<=900&&start>=0&&
+        start===raw.lastIndexOf(source)?[start,start+source.length]:null;
+      origins.set(node,{text:clipText(raw),kind,assisted:!!sent.accepted||!!embedded,span});
     }
     shownDraft=null;
     sent=null;accepted=null;hand=dirty=false;

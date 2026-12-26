@@ -138,6 +138,55 @@ test('Plus 不以重复文字推断采纳，不把转述和改写收进长期目
   const next={chat,messages:[{role:'user',text:'现在剪开头'}],pastUsers:[edited.text]};
   assert.deepEqual(mem.before(next),['想做个视频']);
 });
+test('Plus 保留转述两侧和改写新增的字，不把原稿放回早期目标',()=>{
+  const chat='/c/11111111-2222-3333-4444-555566667777';
+  const other=chat.replace('7777','8888');
+  const draft='原来的安排照旧全部公开';
+  for(const [origin,left,right] of [
+    ['overlap','它说「','」，我不同意。只做纸质讲义。'],
+    ['edited','',' 改主意了，先不要发。'],
+    ['edited','我不赞成这个安排：',''],
+    ['edited','🐈','，我想再看一遍。']
+  ]){
+    const text=left+draft+right,part=left+'〔灰字略〕'+right;
+    const mem=new GoalMemory(),m={role:'user',text,origin,assisted:true};
+    m.draftSpan=[left.length,left.length+draft.length];
+    assert.deepEqual(mem.before({chat,messages:[m]}),[]);
+    assert.equal(m.draftSpan,undefined);
+    assert.equal(m.goalFragment,part);
+    const back={role:'user',text};
+    assert.deepEqual(mem.before({chat,messages:[back]}),[]);
+    assert.equal(back.goalFragment,part);
+    assert.equal(back.origin,undefined);
+    const later={chat,messages:[{role:'user',text:'再看下一页'}],background:true};
+    assert.deepEqual(mem.before({...later,chat:other}),[]);
+    assert.deepEqual(mem.before({...later,pastUsers:[text]}),[part]);
+    mem.clear();
+    assert.deepEqual(mem.before(later),[]);
+  }
+});
+test('Plus 跳过重复、无法定位、仅标点、敏感及伪造的补充',()=>{
+  const chat='/c/11111111-2222-3333-4444-555566667777',draft='这段文字来自一条补全';
+  for(const [text,span] of [[draft+draft,undefined],['改到只剩三个字',undefined],
+    [draft+'。',undefined],[draft+'密码123',undefined],[draft+' https://example.org',undefined],
+    [draft+'补充',[-2,8]],[draft+'补充',[0,2000]],[draft+'补充',[0,1.5]]]){
+    const mem=new GoalMemory();
+    const m={role:'user',text,origin:'edited',assisted:true,draftSpan:span,goalFragment:'伪造内容'};
+    mem.before({chat,messages:[m]},draft);
+    assert.equal(m.goalFragment,undefined);
+    assert.deepEqual(mem.before({chat,messages:[]}),[]);
+  }
+});
+test('只有同会话同编号的手打确认能关联到灰字，不把手打当作角色台词延续',()=>{
+  const chat='/c/11111111-2222-3333-4444-555566667777',cache=new Suggestions(async()=>true);
+  cache.save(chat,{id:'one',turn:'t1',selection:{}},'手打的原文',true);
+  cache.update({type:'typed',chat,id:'wrong'});
+  assert.equal(cache.traceFor(chat),null);
+  cache.update({type:'typed',chat,id:'one'});
+  assert.equal(cache.traceFor(chat).kind,'typed');
+  cache.save(chat,{id:'two',turn:'t2',selection:{}},'下一句',true);
+  assert.equal(cache.traceFor(chat),null);
+});
 test('默认使用原句增强版，保留已选的原句版和调整版，忽略未知选项',t=>{
   const l=make(t);
   assert.equal(l.public().prefs.promptMode,'enhanced');

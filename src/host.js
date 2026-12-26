@@ -209,7 +209,7 @@ async function poll(page){
     if(r?.events?.length){
       const before=local.rev;
       for(const e of r.events){
-        if(['forget','watch','unwatch','overlap'].includes(e.type))continue;
+        if(['forget','watch','unwatch','overlap','typed'].includes(e.type))continue;
         if(e.type==='pickDeck'){pickDeck(page,e.token);continue}
         if(e.type==='clearCache'||e.type==='clearSamples'||(e.type==='settings'&&e.key!=='prefix')){
           goals.clear();
